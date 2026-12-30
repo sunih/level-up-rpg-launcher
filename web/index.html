@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LEVEL UP+ RPG</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="icons.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<aside>
+ <div class="brand" data-tauri-drag-region><img src="icon.png" alt=""><b>Level Up<span>+</span></b></div>
+ <nav aria-label="Principal">
+  <button data-go="home" class="active"><i data-i="home"></i>Inicio</button>
+  <button data-go="mods"><i data-i="box"></i>Mods<span class="counter" id="count">—</span></button>
+  <button data-go="server"><i data-i="server"></i>Servidor local</button>
+  <button data-go="storage"><i data-i="drive"></i>Almacenamiento</button>
+  <button data-go="activity"><i data-i="activity"></i>Actividad</button>
+ </nav>
+ <div class="gap" data-tauri-drag-region></div>
+ <nav><button data-go="settings"><i data-i="settings"></i>Ajustes</button></nav>
+ <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.1.0</small></div></div>
+</aside>
+<div id="main">
+ <header data-tauri-drag-region>
+  <h1 id="pageName" data-tauri-drag-region>Inicio</h1>
+  <div class="spacer" data-tauri-drag-region></div>
+  <button id="account" class="button" data-act="account"><i data-i="github"></i><span id="user">Conectar GitHub</span></button>
+  <div class="window">
+   <button id="min" aria-label="Minimizar" title="Minimizar"><i data-i="min"></i></button>
+   <button id="max" aria-label="Maximizar o restaurar" title="Maximizar"><i data-i="max"></i></button>
+   <button id="close" aria-label="Cerrar" title="Cerrar"><i data-i="close"></i></button>
+  </div>
+ </header>
+ <main>
+  <section id="home">
+   <div class="hero">
+    <div class="art"><img src="levelup.webp" alt="LevelUp, aventureros ante la torre del portal"></div>
+    <div class="heroText">
+     <div class="game"><h2>Level Up<span>+</span> RPG</h2>
+     <div class="versions"><span><i data-i="cube"></i>Minecraft <b id="mc">1.21.1</b></span><em></em><span><i data-i="anvil"></i>NeoForge <b id="neo">21.1.268</b></span></div></div>
+     <div class="cta">
+      <div class="play"><button data-act="play" id="play"><i data-i="play"></i>Jugar</button><button data-act="options" id="arrow" aria-label="Elegir launcher" aria-expanded="false" title="Elegir launcher"><i data-i="down"></i></button></div>
+      <button data-act="open" class="glass" title="Abrir carpeta de la instancia" aria-label="Abrir carpeta de la instancia"><i data-i="folder"></i></button>
+      <div id="launchMenu" hidden></div>
+     </div>
+    </div>
+   </div>
+   <div class="heading"><h2>Tu instancia</h2><div class="actions">
+    <button class="button" data-act="check"><i data-i="refresh"></i>Verificar</button>
+    <button class="button tint" data-act="sync"><i data-i="download"></i>Sincronizar</button>
+   </div></div>
+   <div class="cards">
+   <button class="panel current" data-go="settings">
+     <div class="row">
+     <div class="tile violet"><i data-i="layers"></i></div>
+     <h3>Launcher</h3><i class="end" data-i="right"></i></div>
+     <div class="metric"><strong id="launcher">Automático</strong></div>
+     <p class="ellipsis" id="dir"><span id="instanceName">Buscando instancia…</span></p>
+   </button>
+    <button class="panel" data-go="mods">
+     <div class="row"><div class="tile teal"><i data-i="box"></i></div><h3>Mods del pack</h3><i class="end" data-i="right"></i></div>
+     <div class="metric"><strong id="good">—</strong><span id="total">/ — mods</span><span id="modState" class="tag">Revisando</span></div>
+     <div class="track"><div id="bar"></div></div>
+    </button>
+    <button class="panel" data-act="repo">
+     <div class="row"><div class="tile blue"><i data-i="branch"></i></div><h3>Repositorio</h3><i class="end" data-i="right"></i></div>
+     <div class="metric git"><strong id="branch">main</strong><span id="gitState" class="tag">Sin verificar</span></div>
+     <p class="ellipsis repoName">HadoGG/levelup-plus-rpg</p>
+    </button>
+   </div>
+  </section>
+
+  <section id="mods" hidden>
+   <div class="heading first"><h2 id="modHeading">Archivos del pack</h2><div class="actions"><button class="button" data-act="open_mods"><i data-i="folder"></i>Abrir carpeta de mods</button>
+    <button class="button" data-act="check"><i data-i="refresh"></i>Verificar</button>
+    <button class="button tint" data-act="sync"><i data-i="download"></i>Sincronizar</button>
+   </div></div>
+   <div class="panel filters"><label class="search"><i data-i="search"></i><input type="search" placeholder="Buscar un mod" id="search" autocomplete="off" aria-label="Buscar un mod"></label>
+    <select id="filter" aria-label="Filtrar por estado"><option value="all">Todos</option><option value="extra">Adicionales</option><option value="bad">Por revisar</option><option value="ok">Instalados</option><option value="client">Solo cliente</option></select>
+   </div>
+   <div class="countRow"><p id="modSummary"></p><button class="link" data-act="rebuild"><i data-i="list"></i>Regenerar manifiesto</button></div>
+   <div class="panel" id="modList"></div>
+  </section>
+  <section id="server" hidden>
+   <div class="panel padded">
+    <div class="row"><div class="tile teal"><i data-i="server"></i></div><h2>Servidor de pruebas</h2><span id="srvState" class="tag"></span></div>
+    <p class="prose" id="srvDesc"></p>
+    <div class="actions"><button class="button primary" data-act="server" id="startServer"><i data-i="play"></i>Iniciar servidor</button><button class="button" data-act="open"><i data-i="folder"></i>Abrir carpeta</button></div>
+   </div>
+   <h2 class="sub">Configuración local</h2>
+   <div class="panel padded"><h3>Archivos del servidor</h3><p class="prose">Coloca el servidor en <code>server_local</code> dentro de la carpeta seleccionada. El launcher sincronizará los mods compartidos y ejecutará este archivo.</p>
+   <code class="path" id="serverPath"></code>
+   <p class="prose">También puedes usar <code>iniciar_servidor_pruebas.bat</code> en la instancia. Este modo ejecuta tu script directamente. Utiliza solo archivos de confianza.</p></div>
+  </section>
+  <section id="storage" hidden>
+   <div class="heading first"><h2>Espacio de la instancia</h2><button class="button" data-act="storage"><i data-i="refresh"></i>Volver a medir</button></div>
+   <div class="panel padded"><p id="usagePath" class="ellipsis"></p><div class="metric"><strong id="usageSize">Calculando…</strong><span id="usageCount"></span></div><div id="usageBar"></div><div id="usageGroups"></div></div>
+   <h2 class="sub">Limpieza</h2>
+   <div class="panel padded"><div class="row"><div class="tile violet"><i data-i="trash"></i></div><h3 id="disposable">Buscando archivos…</h3><button id="inspectFiles" class="button tint" data-act="reviewClean" disabled>Revisar archivos</button></div>
+   <p class="hint">Solo registros comprimidos e informes de fallos con más de 7 días. Los mundos, ajustes, mods y respaldos se conservan.</p>
+   <p class="hint">El launcher retira sus temporales al terminar cada sincronización. Las descargas interrumpidas de más de 24 horas se limpian al volver a sincronizar.</p></div>
+  </section>
+  <section id="activity" hidden>
+   <div class="heading first"><h2>Registro de la sesión</h2><div class="actions"><button class="button" data-act="copy"><i data-i="copy"></i>Copiar</button><button class="button" data-act="clear"><i data-i="trash"></i>Limpiar</button></div></div>
+   <div class="panel" id="logs" role="log"></div>
+  </section>
+  <section id="settings" hidden>
+   <div class="heading first"><h2>Instancia y lanzamiento</h2><div class="actions"><button data-act="reset" class="button">Descartar</button><button data-act="save" class="button primary"><i data-i="check"></i>Guardar cambios</button></div></div>
+   <div class="panel settings">
+    <div class="setting"><label for="instance">Instancia de Minecraft</label><div class="formrow"><select id="instance"></select><button class="button" data-act="create"><i data-i="plus"></i>Crear instancia</button></div>
+     <div class="formrow"><input type="text" id="root" placeholder="Carpeta de juego o repositorio local" aria-label="Carpeta de juego"><button class="button" data-act="pickFolder"><i data-i="folder"></i>Elegir carpeta</button></div></div>
+    <div class="setting"><label for="kind">Launcher</label>
+     <div class="formrow"><select id="kind"><option value="auto">Automático</option><option value="multimc">MultiMC</option><option value="ultimmc">UltimMC</option><option value="prism">Prism Launcher</option><option value="polymc">PolyMC</option><option value="sk">SKlauncher</option><option value="official">Minecraft Launcher</option><option value="custom">Personalizado</option></select>
+     <input id="exe" placeholder="Detectar automáticamente" aria-label="Ruta del launcher"><button class="button" data-act="pickExe"><i data-i="folder"></i>Examinar</button></div>
+     <p id="kindHelp"></p></div>
+    <details class="setting" id="advanced"><summary>Argumentos y vista previa</summary>
+     <div class="advanced"><label for="iid">ID de instancia</label><input type="text" id="iid" placeholder="Se obtiene de la carpeta si es posible">
+     <label for="args">Argumentos personalizados</label><textarea id="args" rows="3" placeholder="Un argumento por línea, sin comillas"></textarea>
+     <p>Déjalo vacío para usar el comando automático. Los argumentos personalizados sustituyen a los automáticos. Escribe uno por línea. Usa <code>{instance}</code> para la ruta y <code>{id}</code> para el ID.</p>
+     <button class="button" data-act="preview"><i data-i="terminal"></i>Ver comando sin ejecutar</button><code class="path" id="command" hidden></code></div>
+    </details>
+   </div>
+   <h2 class="sub">Preferencias</h2>
+   <div class="panel settings">
+     <label class="setting toggle"><div><b>Cerrar al jugar</b><p>Libera memoria al abrir el launcher de Minecraft.</p></div><input id="exitGame" type="checkbox"></label>
+     <label class="setting toggle"><div><b>Verificar al iniciar</b><p>Comprueba los archivos y busca actualizaciones si tienes acceso.</p></div><input id="autoCheck" type="checkbox"></label>
+   </div>
+   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. La instalación se realiza en el siguiente inicio.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.1.0</span><button data-act="save" class="button primary">Guardar cambios</button></div>
+  </section>
+ </main>
+</div>
+<dialog id="choices"></dialog>
+<dialog id="dialog"><div id="dialogBody"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="busy" hidden><span></span><button data-go="activity"><i data-i="refresh"></i><b id="busyLabel"></b><i data-i="right"></i></button></div>
+</body>
+</html>

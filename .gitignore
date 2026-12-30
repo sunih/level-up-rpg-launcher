@@ -1,0 +1,14 @@
+/target/
+/gen/
+LevelUp.data/
+/Instancia/
+.env
+*.exe
+*.zip
+
+Firma-local/
+*.dpapi
+sesion.bin
+*.pem
+*.pfx
+update.json

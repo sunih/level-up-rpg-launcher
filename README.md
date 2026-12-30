@@ -1,8 +1,8 @@
 # Level Up+ RPG
 
-Launcher portátil para Windows x64, desarrollado en Rust y Tauri.
+Launcher portátil de código abierto para Windows x64, desarrollado en Rust y Tauri 2.
 
-**[Descargar LEVEL-UP-RPG.exe](https://github.com/sunih/level-up-rpg-launcher/releases/latest/download/LEVEL-UP-RPG.exe)** · [Versiones y cambios](https://github.com/sunih/level-up-rpg-launcher/releases)
+**[Descargar LEVEL-UP-RPG.exe](https://github.com/sunih/level-up-rpg-launcher/releases/latest/download/LEVEL-UP-RPG.exe)** · [Código fuente de main (ZIP)](https://github.com/sunih/level-up-rpg-launcher/archive/refs/heads/main.zip) · [Versiones y cambios](https://github.com/sunih/level-up-rpg-launcher/releases)
 
 ## Primer inicio
 
@@ -23,4 +23,57 @@ Abre la carpeta desde **Mods**. Al sincronizar, puedes conservar archivos adicio
 
 El launcher busca actualizaciones al abrirse. Verifica la firma del manifiesto y el SHA-256 del ejecutable antes de instalarlo en el siguiente inicio. Si GitHub no responde, puedes seguir usando la versión instalada.
 
-Comparte únicamente el enlace de descarga. La carpeta `LevelUp.data` contiene ajustes y datos de sesión personales.
+## Compilación
+
+Usa Rust estable x86_64-pc-windows-msvc, Visual C++ Build Tools con el SDK de Windows y WebView2 Runtime. Desde esta carpeta ejecuta `cargo test --release --locked` y después `cargo build --release --locked`. Puedes renombrar `target/release/level-up-rpg.exe` a `LEVEL UP+ RPG.exe`. Si quieres mantener los archivos de trabajo en una unidad concreta, configura CARGO_HOME, RUSTUP_HOME, CARGO_TARGET_DIR, TEMP y TMP antes de compilar.
+
+## Estructura
+
+- `src/main.rs` crea la ventana, administra el perfil web temporal y enlaza cada acción con la interfaz.
+- `src/portable.rs` resuelve carpetas portátiles, protege la sesión con DPAPI y delega el enlace de GitHub a Windows.
+- `src/launch.rs` descubre instancias, prepara los argumentos y crea el proceso del launcher elegido.
+- `src/pack.rs` contiene la verificación local, Git, la API de GitHub, Modrinth, la sincronización y el servidor de pruebas.
+- `mods-manifest.json` es el manifiesto incluido en el ejecutable de origen.
+- `web/levelup.webp` es la portada proporcionada para esta versión.
+
+El test opcional `open_github_in_windows` abre la página de creación de tokens en el navegador del sistema y queda fuera de la ejecución automática. Las pruebas normales trabajan con datos de ejemplo.
+
+
+## Cómo editar la app
+
+1. Extrae el ZIP y abre la carpeta que contiene Cargo.toml en tu editor.
+2. Cambia los textos y la estructura en web/index.html, los colores y tamaños en web/style.css y las acciones de los botones en web/app.js. Para cambiar la portada, sustituye web/levelup.webp por otra imagen WebP horizontal de proporción 16 a 9.
+3. Abre PowerShell en esa carpeta y ejecuta `cargo run --locked` para probar la app. Cierra la ventana y repite el comando después de editar. La primera compilación necesita conexión a Internet para descargar las dependencias.
+4. Para distribuir tus cambios, sigue los pasos de compilación de arriba y comparte el EXE de release. Conserva Cargo.lock junto con el código.
+
+Puedes editar, compilar y probar la interfaz sin una cuenta de GitHub. La sincronización del pack privado requiere acceso individual al repositorio. Usa una instancia de prueba para evitar cambios en tu juego habitual. No compartas LevelUp.data, archivos de sesión ni tokens.
+
+
+## Versión 2.1
+
+- `src/storage.rs` calcula los tamaños sin seguir enlaces. Limita la limpieza manual a registros antiguos revisados y vuelve a comprobar su tamaño y fecha.
+- `src/update.rs` consulta la última versión pública en GitHub Releases, verifica el manifiesto ECDSA P-256 con `src/public.key` y comprueba el SHA-256 del EXE antes de reemplazarlo.
+- La clave privada de publicación no forma parte del proyecto. Si vas a distribuir una variante, cambia el repositorio de publicación y la clave pública, o desactiva el actualizador y su consulta en la interfaz. De lo contrario, una versión superior del proyecto original podrá sustituir tu compilación.
+- El repositorio de actualizaciones del launcher es independiente del repositorio privado del modpack. La única finalidad del token de usuario es leer el modpack.
+
+## Cómo publicar una actualización oficial
+
+Los cambios en `main` están disponibles para quienes descargan o clonan el código. El launcher instalado consulta la última **Release estable**. Solo acepta versiones superiores firmadas con la clave oficial.
+
+1. Revisa los cambios y las pruebas. Actualiza la versión de Cargo.toml, Cargo.lock, tauri.conf.json y los textos de la interfaz. Usa tres números, por ejemplo `2.1.1`.
+2. Compila desde el commit que vas a etiquetar. Ejecuta las pruebas y comprueba el EXE en una carpeta limpia. Renombra el binario a `LEVEL-UP-RPG.exe`.
+3. En el equipo de firma, usa PowerShell 7 y el script de abajo. Copia el script revisado a la carpeta privada de firma, fuera del repositorio, junto a `firma.dpapi`. La clave está vinculada al usuario de Windows que la creó. Comprueba que el número del EXE coincide.
+4. Crea un borrador de Release con la etiqueta correspondiente, por ejemplo `v2.1.1`, sobre el commit compilado. Adjunta **LEVEL-UP-RPG.exe** y **update.json**. Verifica los dos adjuntos antes de publicar como última versión estable.
+5. Comprueba desde una instalación anterior que se ofrece la actualización y que arranca la versión nueva. Para corregir un lanzamiento, publica una versión superior.
+
+Ejemplo desde la carpeta que contiene el EXE y la carpeta privada de firma
+
+```powershell
+.\Firma-local\Firmar.ps1 -Exe '.\LEVEL-UP-RPG.exe' -Version 2.1.1 -Destino "$PWD\update.json"
+```
+
+El [script de firma](tools/Firmar.ps1) es público. Mantén en privado la clave, la carpeta LevelUp.data y tus credenciales. Para contribuir, crea un fork y envía un pull request con una descripción y los pasos de prueba.
+
+## Licencia
+
+El código del launcher y su documentación se distribuyen bajo la [licencia MIT](LICENSE). La portada, los recursos gráficos, el modpack y los componentes de terceros quedan fuera de esta licencia y conservan sus respectivos derechos.
