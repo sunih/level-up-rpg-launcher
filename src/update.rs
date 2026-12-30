@@ -124,19 +124,16 @@ fn pending(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     validate(&m, &bytes)?;
     Ok((m, bytes))
 }
-fn poll(data: &Path) -> Result<String> {
+fn poll(data: &Path) -> Result<(String, bool)> {
     let dir = root(data)?;
     if let Ok((m, _)) = pending(&dir) {
-        return Ok(format!(
-            "La versión {} se instalará al volver a abrir.",
-            m.version
-        ));
+        return Ok((format!("Versión {} lista. El launcher se reiniciará automáticamente.", m.version), true));
     }
     let bytes = fetch(format!("{RELEASES}/latest/download/update.json"), 4096, 12)?;
     let m: Manifest = serde_json::from_slice(&bytes)?;
     let version = check_signature(&m)?;
     if version <= Version::parse(CURRENT)? {
-        return Ok(format!("Versión {CURRENT} al día."));
+        return Ok((format!("Versión {CURRENT} al día."), false));
     }
     if fs::read_to_string(dir.join("fallida")).ok().as_deref() == Some(&m.sha256) {
         bail!("Se restauró la versión anterior. Se esperará a una publicación nueva.")
@@ -149,12 +146,10 @@ fn poll(data: &Path) -> Result<String> {
     validate(&m, &exe)?;
     write_atomic(&dir.join("siguiente.bin"), &exe)?;
     write_atomic(&dir.join("update.json"), &bytes)?;
-    Ok(format!(
-        "Versión {version} verificada. Se instalará al volver a abrir."
-    ))
+    Ok((format!("Versión {version} verificada. El launcher se reiniciará automáticamente."), true))
 }
 #[tauri::command]
-pub async fn check_launcher(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn check_launcher(app: tauri::AppHandle) -> Result<(String, bool), String> {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return Err("Ya se está comprobando el launcher.".into());
     }
@@ -168,7 +163,20 @@ pub async fn check_launcher(app: tauri::AppHandle) -> Result<String, String> {
 pub fn ui_ready(app: tauri::AppHandle) {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--actualizado")) {
         if let Ok(dir) = root(&app.state::<AppState>().data) {
-            let _ = write_atomic(&dir.join("inicio.ok"), CURRENT.as_bytes());
+            if write_atomic(&dir.join("inicio.ok"), CURRENT.as_bytes()).is_ok() {
+                // Windows locks the running helper until it observes inicio.ok and exits.
+                thread::spawn(move || {
+                    for _ in 0..60 {
+                        thread::sleep(Duration::from_millis(200));
+                        if !dir.join("inicio.ok").exists() {
+                            discard(&dir, &["auxiliar.exe"]);
+                            if !dir.join("auxiliar.exe").exists() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
         }
     }
 }
@@ -191,14 +199,38 @@ pub fn prepare(data: &Path, exe: &Path) -> Result<bool> {
         discard(&dir, &["siguiente.bin", "update.json"]);
         return Ok(false);
     }
-    let helper = dir.join("auxiliar.exe");
+    launch_helper(&dir, exe)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn restart_updated(app: tauri::AppHandle) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    if state.busy.swap(true, Ordering::AcqRel) {
+        return Ok(false);
+    }
+    let start = (|| -> Result<()> {
+        let dir = root(&state.data)?;
+        pending(&dir)?;
+        launch_helper(&dir, &std::env::current_exe()?)
+    })();
+    if let Err(err) = start {
+        state.busy.store(false, Ordering::Release);
+        return Err(err.to_string());
+    }
+    app.exit(0);
+    Ok(true)
+}
+
+fn launch_helper(dir: &Path, exe: &Path) -> Result<()> {
+    let helper = pack::safe_path(dir, Path::new("auxiliar.exe"))?;
     write_atomic(&helper, &fs::read(exe)?)?;
     Command::new(&helper)
         .arg("--instalar")
         .arg(exe.file_name().context("Ruta no válida")?)
         .current_dir(&dir)
         .spawn()?;
-    Ok(true)
+    Ok(())
 }
 
 pub fn install() -> Result<()> {
@@ -254,6 +286,7 @@ pub fn install() -> Result<()> {
     }
     drop(lock);
     if !swapped {
+        write_atomic(&dir.join("fallida"), m.sha256.as_bytes())?;
         discard(dir, &["anterior.bin", "siguiente.bin", "update.json"]);
         Command::new(&target).current_dir(base).spawn()?;
         bail!("Windows bloqueó el reemplazo. Se usa la versión anterior.")

@@ -5,7 +5,7 @@ const win=window.__TAURI__.window.getCurrentWindow();
 const titles={home:'Inicio',mods:'Mods',storage:'Almacenamiento',activity:'Actividad',settings:'Ajustes',server:'Servidor local'};
 const names={auto:'Automático',multimc:'MultiMC',ultimmc:'UltimMC',polymc:'PolyMC',prism:'Prism Launcher',sk:'SKlauncher',official:'Minecraft Launcher',custom:'Personalizado'};
 const actions={remove_mod:'Guardando el mod en el respaldo…',status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
-let busy=false,page='home',timeout,dialogAction,st=null,menuItems=[],lastChecked=0;
+let savedForm=null,busy=false,page='home',timeout,dialogAction,st=null,menuItems=[],lastChecked=0;
 const logs=[],dlg=$('dialog');
 function el(tag,cls,value){
  const n=document.createElement(tag);if(cls)n.className=cls;
@@ -120,7 +120,7 @@ function settings(){
  }
  options.value=c.root;if(options.selectedIndex===-1)options.value='';
  $('root').value=c.root;$('kind').value=c.kind;$('exe').value=c.executable;$('iid').value=c.instanceId;
- $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;
+ $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;savedForm=JSON.stringify(readConfig());
  $('command').hidden=true;kindHelp()
 }
 function readConfig(){
@@ -337,16 +337,50 @@ async function measure(items){
 }
 function reviewClean(){if(disk?.items.length)choices(disk.items,true,items=>{if(items?.length)measure(items)})}
 
+function updateButton(state,label){
+ const top=$('topUpdate');
+ top.dataset.state=state;top.title=label;top.setAttribute('aria-label',label);
+ top.disabled=state==='checking';
+ top.innerHTML=icon(top.disabled?'refresh':'download')
+}
 async function checkLauncher(manual){
- const btn=$('checkApp');btn.disabled=true;txt('appUpdate','Consultando GitHub…');
+ const btn=$('checkApp'),top=$('topUpdate');
+ if(btn.disabled)return;
+ btn.disabled=true;txt('appUpdate','Consultando GitHub…');
+ updateButton('checking','Buscando actualizaciones…');
  try{
-  const message=await window.__TAURI__.core.invoke('check_launcher');
-  txt('appUpdate',message);if(manual||message.includes('instalará'))toast(message);
-  log(message,'ok')
+  const [message,ready]=await window.__TAURI__.core.invoke('check_launcher');
+  txt('appUpdate',message);if(manual||ready)toast(message);
+  log(message,'ok');
+  if(!ready)return;
+  updateButton('ready','Actualizar y reiniciar ahora');
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  await new Promise(resolve=>{
+   const timer=setTimeout(resolve,6000);
+   top.onclick=()=>{clearTimeout(timer);resolve()}
+  });
+  for(;;){
+   const editing=page==='settings'&&savedForm!==null&&JSON.stringify(readConfig())!==savedForm;
+   if(editing||busy||dlg.open){
+    const reason=editing?'Guarda tus cambios para reiniciar el launcher.':'Reinicio pendiente hasta terminar la operación.';
+    txt('appUpdate',reason);top.onclick=()=>toast(reason);
+    await wait(600);continue
+   }
+   busy=true;updateButton('checking','Reiniciando el launcher…');
+   try{
+    txt('appUpdate','Reiniciando el launcher…');
+    if(await window.__TAURI__.core.invoke('restart_updated'))return
+   }finally{busy=false}
+   await wait(600)
+  }
  }catch(e){
-   txt('appUpdate','Se mantiene la versión instalada. Se volverá a intentar al abrir.');
-   log('Actualización del launcher · '+String(e),'warn');
-   if(manual)toast(String(e),true)
- }finally{btn.disabled=false}
+  txt('appUpdate','Se mantiene la versión instalada. Se volverá a intentar al abrir.');
+  log('Actualización del launcher · '+String(e),'warn');
+  if(manual)toast(String(e),true)
+ }finally{
+  btn.disabled=false;updateButton('idle','Buscar actualizaciones del launcher');
+  top.onclick=()=>checkLauncher(true)
+ }
 }
 $('checkApp').onclick=()=>checkLauncher(true);
+$('topUpdate').onclick=()=>checkLauncher(true);

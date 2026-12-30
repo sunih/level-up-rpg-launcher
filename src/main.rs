@@ -379,7 +379,7 @@ fn run() -> Result<()> {
         busy: Arc::new(AtomicBool::new(false)),
     };
     let app=tauri::Builder::default().manage(state)
-      .invoke_handler(tauri::generate_handler![request,mod_response,update::check_launcher,update::ui_ready])
+      .invoke_handler(tauri::generate_handler![request,mod_response,update::check_launcher,update::restart_updated,update::ui_ready])
       .setup(move|app|{
         let (width,height) = app.primary_monitor()?.map(|monitor|{
             let screen=monitor.work_area().size;

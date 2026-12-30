@@ -1,6 +1,6 @@
 [package]
 name = "level-up-rpg"
-version = "2.1.1"
+version = "2.1.2"
 description = "Launcher portátil para LEVEL UP+ RPG"
 edition = "2021"
 build = "build.rs"

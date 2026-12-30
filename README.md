@@ -23,7 +23,7 @@ Cada mod instalado tiene una papelera en **Mods**. Tras confirmar, el archivo pa
 
 ## Actualizaciones
 
-El launcher busca actualizaciones al abrirse. Verifica la firma del manifiesto y el SHA-256 del ejecutable antes de instalarlo en el siguiente inicio. Si GitHub no responde, puedes seguir usando la versión instalada.
+El launcher busca actualizaciones al abrirse. Verifica la firma del manifiesto y el SHA-256 del ejecutable. Desde 2.1.2, la flecha junto a GitHub permite buscar actualizaciones. Se pone verde al terminar la descarga. Púlsala para reiniciar ahora o espera seis segundos. El reinicio espera si hay tareas, diálogos o ajustes pendientes. Tras confirmar el arranque, se limpian la versión anterior, el auxiliar y la descarga. Para pasar desde 2.1.0 o 2.1.1, vuelve a abrir el launcher una vez después de la descarga. Si GitHub no responde, puedes seguir usando la versión instalada.
 
 ## Compilación
 

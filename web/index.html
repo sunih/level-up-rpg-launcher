@@ -20,12 +20,13 @@
  </nav>
  <div class="gap" data-tauri-drag-region></div>
  <nav><button data-go="settings"><i data-i="settings"></i>Ajustes</button></nav>
- <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.1.1</small></div></div>
+ <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.1.2</small></div></div>
 </aside>
 <div id="main">
  <header data-tauri-drag-region>
   <h1 id="pageName" data-tauri-drag-region>Inicio</h1>
   <div class="spacer" data-tauri-drag-region></div>
+  <button id="topUpdate" title="Buscar actualizaciones del launcher" aria-label="Buscar actualizaciones del launcher"><i data-i="download"></i></button>
   <button id="account" class="button" data-act="account"><i data-i="github"></i><span id="user">Conectar GitHub</span></button>
   <div class="window">
    <button id="min" aria-label="Minimizar" title="Minimizar"><i data-i="min"></i></button>
@@ -127,7 +128,7 @@
      <label class="setting toggle"><div><b>Cerrar al jugar</b><p>Libera memoria al abrir el launcher de Minecraft.</p></div><input id="exitGame" type="checkbox"></label>
      <label class="setting toggle"><div><b>Verificar el modpack al iniciar</b><p>Consulta el repositorio al abrir o conectar GitHub. Sin acceso, revisa los archivos locales.</p></div><input id="autoCheck" type="checkbox"></label>
    </div>
-   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. La instalación se realiza en el siguiente inicio.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.1.1</span><button data-act="save" class="button primary">Guardar cambios</button></div>
+   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. Se reinicia al terminar las tareas y limpia la versión anterior.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.1.2</span><button data-act="save" class="button primary">Guardar cambios</button></div>
   </section>
  </main>
 </div>
