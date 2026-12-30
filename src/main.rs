@@ -58,7 +58,7 @@ pub struct Config {
     instance_id: String,
     args: Vec<String>,
     close_on_play: bool,
-    auto_check: bool,
+    verify_pack_on_start: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -69,7 +69,36 @@ impl Default for Config {
             instance_id: String::new(),
             args: vec![],
             close_on_play: true,
-            auto_check: false,
+            verify_pack_on_start: true,
+        }
+    }
+}
+
+// 2.1.0 wrote autoCheck=false even when the user never touched the switch.
+// A distinct key lets existing installations adopt the new default once.
+fn check_pack(action: &str, cfg: &Config) -> bool {
+    action == "check" || (cfg.verify_pack_on_start && matches!(action, "status" | "login"))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_migrates_old_settings_and_respects_new_opt_out() {
+        for raw in [r#"{}"#, r#"{"autoCheck":false}"#, r#"{"autoCheck":true}"#] {
+            let mut cfg: Config = serde_json::from_str(raw).unwrap();
+            assert!(check_pack("status", &cfg));
+            assert!(check_pack("login", &cfg));
+            assert!(!check_pack("fallback", &cfg));
+            assert!(!check_pack("sync", &cfg));
+            cfg.verify_pack_on_start = false;
+            let saved = json!(cfg);
+            assert_eq!(saved["verifyPackOnStart"], false);
+            let restored: Config = serde_json::from_value(saved).unwrap();
+            assert!(!check_pack("status", &restored));
+            assert!(!check_pack("login", &restored));
+            assert!(check_pack("check", &restored));
         }
     }
 }
@@ -267,13 +296,15 @@ fn execute(
     }
     let (user, token) = state.session();
     let op = match a {
-        "check" | "sync" | "rebuild" | "server" => a,
+        _ if check_pack(a, &cfg) => "check",
+        "sync" | "rebuild" | "server" => a,
         _ => "status",
     };
     let mut result = pack::reviewed(op, &root, &token, &log, &|files| ask_mods(&app, files))?;
     if !result.is_object() {
         result = pack::run("status", &root, &token, &log)?;
     }
+    result["packChecked"] = json!(op == "check");
     result["githubLoggedIn"] = json!(!token.is_empty());
     result["githubUser"] = json!(user);
     result["config"] = json!(cfg);

@@ -4,7 +4,7 @@ const invoke=(action,payload=null)=>window.__TAURI__.core.invoke('request',{acti
 const win=window.__TAURI__.window.getCurrentWindow();
 const titles={home:'Inicio',mods:'Mods',storage:'Almacenamiento',activity:'Actividad',settings:'Ajustes',server:'Servidor local'};
 const names={auto:'Automático',multimc:'MultiMC',ultimmc:'UltimMC',polymc:'PolyMC',prism:'Prism Launcher',sk:'SKlauncher',official:'Minecraft Launcher',custom:'Personalizado'};
-const actions={status:'Leyendo la instancia…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
+const actions={status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
 let busy=false,page='home',timeout,dialogAction,st=null,menuItems=[],lastChecked=0;
 const logs=[],dlg=$('dialog');
 function el(tag,cls,value){
@@ -106,11 +106,11 @@ function settings(){
  }
  options.value=c.root;if(options.selectedIndex===-1)options.value='';
  $('root').value=c.root;$('kind').value=c.kind;$('exe').value=c.executable;$('iid').value=c.instanceId;
- $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.autoCheck;
+ $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;
  $('command').hidden=true;kindHelp()
 }
 function readConfig(){
- return {kind:$('kind').value,root:$('root').value.trim(),executable:$('exe').value.trim(),instanceId:$('iid').value.trim(),args:$('args').value.split(/\r?\n/).map(a=>a.trim()).filter(Boolean),closeOnPlay:$('exitGame').checked,autoCheck:$('autoCheck').checked}
+ return {kind:$('kind').value,root:$('root').value.trim(),executable:$('exe').value.trim(),instanceId:$('iid').value.trim(),args:$('args').value.split(/\r?\n/).map(a=>a.trim()).filter(Boolean),closeOnPlay:$('exitGame').checked,verifyPackOnStart:$('autoCheck').checked}
 }
 function modal(title,ico,description,ok,callback){
  if(dlg.open)dlg.close();
@@ -171,11 +171,12 @@ async function run(action,payload=null){
   if(res?.config){
    st=res;draw();
    if(action==='status')log('Instancia activa · '+st.instanceDir);
-   if(action==='check'){
+   if(st.packChecked){
     lastChecked=time();
+    log(st.checkError?'Repositorio inaccesible. Verificación local completada.':st.remoteCommit?'Repositorio verificado · '+st.remoteCommit:'Manifiesto local verificado.');
     toast(st.checkError?'No se pudo consultar el repositorio. Se revisaron los archivos locales.':(!st.remoteCommit?'Verificación local completada.':st.behind?'Hay una actualización disponible.':'Verificación completada.')+' '+st.missingClientMods.length+' mods por revisar.',!!st.checkError)
    }
-   if(['save','create','login','logout','sync','rebuild','server'].includes(action)){
+   if(!st.packChecked&&['save','create','login','logout','sync','rebuild','server'].includes(action)){
     lastChecked=0;
     toast({save:'Ajustes guardados.',create:'Instancia creada. Sincroniza para instalar los mods.',login:'Acceso al repositorio verificado.',logout:'Sesión eliminada.',sync:'Sincronización terminada.',rebuild:'Manifiesto actualizado.',server:'Se solicitó el inicio del servidor.'}[action])
    }
@@ -269,7 +270,7 @@ window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setT
  await window.__TAURI__.core.invoke('ui_ready');
  checkLauncher(false);
  await run('status');
- if(st?.config.autoCheck)await run('check')
+
 })().catch(e=>toast(String(e),true));
 
 let disk;

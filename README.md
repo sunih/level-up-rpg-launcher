@@ -8,7 +8,7 @@ Launcher portátil de código abierto para Windows x64, desarrollado en Rust y T
 
 1. Guarda el ejecutable en una carpeta con permiso de escritura, en la misma unidad que la instancia de Minecraft.
 2. En **Ajustes** elige el launcher y comprueba la carpeta de juego. Para este pack se necesitan Minecraft 1.21.1, NeoForge 21.1.268 y Java 21. La interfaz utiliza WebView2 Runtime de Windows.
-3. Para sincronizar, conecta tu cuenta de GitHub con acceso de lectura al repositorio privado del pack. Cierra el juego y revisa la ruta antes de aplicar los cambios.
+3. Para sincronizar, conecta tu cuenta de GitHub con acceso de lectura al repositorio privado del pack. Desde la versión 2.1.1, el launcher verifica el modpack al abrir y al conectar GitHub. Puedes desactivar esta revisión en **Ajustes**. Sin acceso al repositorio se comprueban los archivos locales. Cierra el juego y revisa la ruta antes de pulsar **Sincronizar**.
 4. Pulsa **Jugar**. MultiMC, UltimMC, Prism Launcher y PolyMC admiten el inicio por instancia. Con SKlauncher o el launcher oficial puede ser necesario elegir el perfil y pulsar Jugar en su ventana.
 
 La descarga del launcher es pública. El acceso al modpack requiere invitación. La descarga no incluye Minecraft, Java ni los mods.
