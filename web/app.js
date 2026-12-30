@@ -4,7 +4,7 @@ const invoke=(action,payload=null)=>window.__TAURI__.core.invoke('request',{acti
 const win=window.__TAURI__.window.getCurrentWindow();
 const titles={home:'Inicio',mods:'Mods',storage:'Almacenamiento',activity:'Actividad',settings:'Ajustes',server:'Servidor local'};
 const names={auto:'Automático',multimc:'MultiMC',ultimmc:'UltimMC',polymc:'PolyMC',prism:'Prism Launcher',sk:'SKlauncher',official:'Minecraft Launcher',custom:'Personalizado'};
-const actions={status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
+const actions={remove_mod:'Guardando el mod en el respaldo…',status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
 let busy=false,page='home',timeout,dialogAction,st=null,menuItems=[],lastChecked=0;
 const logs=[],dlg=$('dialog');
 function el(tag,cls,value){
@@ -82,7 +82,21 @@ function drawMods(){
   const row=el('div','modline');row.innerHTML='<div class="tile">'+icon('box')+'</div>';
   const info=el('div');info.append(el('b','',m.file),el('p','',(m.extra?'Fuera del manifiesto':m.side==='client'?'Solo cliente':'Cliente y servidor')+(m.size?'  ·  '+(m.size/1048576).toLocaleString('es-ES',{maximumFractionDigits:2})+' MB':'')+(m.url?'  ·  Con enlace de descarga':'')));
   if(m.sha1)info.title='SHA-1  '+m.sha1;
-  row.append(info,el('span','tag '+(m.installed?'ok':'warn'),m.extra?'Adicional':m.installed?'Instalado':m.mismatch?'Diferente':'Falta'));frag.append(row)
+  row.append(info,el('span','tag '+(m.installed?'ok':'warn'),m.extra?'Adicional':m.installed?'Instalado':m.mismatch?'Diferente':'Falta'));
+  if(m.installed||m.mismatch){
+   const remove=el('button','removeMod');
+   remove.type='button';remove.title='Quitar '+m.file;remove.setAttribute('aria-label',remove.title);
+   remove.innerHTML=icon('trash');
+   remove.onclick=()=>{
+    if(busy)return;
+    const payload={root:st.config.root,instance:st.instanceDir,file:m.file};
+    modal('¿Quitar este mod?','trash',m.file+' · Cierra Minecraft antes de continuar. El archivo se moverá a .levelup-respaldo dentro de la instancia.'+(m.extra?'':' Si forma parte del pack, la próxima sincronización podrá reinstalarlo.'),'Quitar mod',()=>run('remove_mod',payload));
+    $('confirm').classList.add('removeConfirm');
+    $('modalButtons').querySelector('[data-act="dismiss"]').focus();
+   };
+   row.append(remove)
+  }
+  frag.append(row)
  }
  if(!matched.length)frag.append(el('p','empty','No hay mods con estos filtros.'));
  $('modList').replaceChildren(frag)
@@ -170,6 +184,7 @@ async function run(action,payload=null){
   let res=await invoke(action,payload);
   if(res?.config){
    st=res;draw();
+   if(action==='remove_mod'){lastChecked=0;toast('Mod retirado. Consulta la ruta del respaldo en Actividad.')}
    if(action==='status')log('Instancia activa · '+st.instanceDir);
    if(st.packChecked){
     lastChecked=time();

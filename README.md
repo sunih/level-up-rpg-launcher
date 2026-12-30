@@ -17,6 +17,8 @@ La descarga del launcher es pública. El acceso al modpack requiere invitación.
 
 Abre la carpeta desde **Mods**. Al sincronizar, puedes conservar archivos adicionales o diferentes. Quedan seleccionados por defecto. Si eliges sustituirlos o retirarlos, se guardan en `.levelup-respaldo` dentro de la instancia. Evita mantener dos versiones del mismo mod.
 
+Cada mod instalado tiene una papelera en **Mods**. Tras confirmar, el archivo pasa a `.levelup-respaldo` y en **Actividad** aparece la ruta. Para recuperarlo, cierra Minecraft y devuelve el JAR a `mods`. Si pertenece al pack, una sincronización podrá instalarlo de nuevo.
+
 **Almacenamiento** muestra el espacio por categoría. Puedes revisar y borrar registros comprimidos e informes de fallos de más de siete días.
 
 ## Actualizaciones

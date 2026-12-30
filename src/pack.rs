@@ -206,6 +206,21 @@ fn jars(dir: &Path) -> Result<Vec<String>> {
     files.sort_by_key(|s| s.to_ascii_lowercase());
     Ok(files)
 }
+pub(crate) fn remove_mod(base: &Path, file: &str, log: Log<'_>) -> Result<()> {
+    ensure!(valid_name(file) && is_jar(file), "Elige un mod JAR válido.");
+    let rel = Path::new("mods").join(file);
+    let path = safe_path(base, &rel)?;
+    ensure!(path.is_file(), "El mod ya no está en esta instancia.");
+    let mut tx = Transaction::new(base)?;
+    // Even an unmodified pack file must go to a persistent backup.
+    tx.state.managed.remove(&key(&rel));
+    tx.stage(&rel, None, None)?;
+    ensure!(tx.changes.len() == 1 && tx.changes[0].save, "El archivo cambió.");
+    tx.apply(log).context("Cierra Minecraft y comprueba los permisos de la carpeta")?;
+    log("ok", &format!("Mod retirado con respaldo: {file}"));
+    Ok(())
+}
+
 fn repo_mods(root: &Path, verify: bool) -> Result<Vec<Mod>> {
     let mut mods = BTreeMap::new();
     for (dir, side) in [("mods", "both"), ("client_mods", "client")] {
@@ -1214,6 +1229,27 @@ pub fn reviewed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remove_only_one_mod_with_backup() {
+        let dir = sandbox();
+        let root = dir.path();
+        put(root, "mods/example.jar", "example");
+        put(root, "mods/other.jar", "other");
+        let mut state = State::default();
+        state.managed.insert("mods/example.jar".into(), hash(&root.join("mods/example.jar")).unwrap());
+        fs::write(root.join(STATE), serde_json::to_vec(&state).unwrap()).unwrap();
+        for bad in ["../example.jar", "mods/other.jar", "x:bad.jar", "config.json", "absent.jar"] {
+            assert!(remove_mod(root, bad, &quiet).is_err());
+        }
+        remove_mod(root, "example.jar", &quiet).unwrap();
+        assert!(!root.join("mods/example.jar").exists());
+        assert_eq!(fs::read(root.join("mods/other.jar")).unwrap(), b"other");
+        let backup = fs::read_dir(root.join(".levelup-respaldo")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(fs::read(backup.join("mods/example.jar")).unwrap(), b"example");
+        remove_mod(root, "other.jar", &quiet).unwrap();
+        assert!(jars(&root.join("mods")).unwrap().is_empty());
+    }
+
     fn quiet(_: &str, _: &str) {}
     fn sandbox() -> TempDir {
         tempfile::tempdir_in(env::temp_dir()).unwrap()

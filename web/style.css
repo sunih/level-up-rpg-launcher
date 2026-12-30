@@ -124,3 +124,10 @@ dialog h2{font-size:20px}dialog .actions{margin-top:20px;justify-content:flex-en
 .choice span{flex:1;overflow-wrap:anywhere}.choice input{height:20px;width:34px}.choice input:after{width:16px;height:16px}.choice input:checked:after{transform:translateX(14px)}
 .toolRow{color:var(--muted);font-size:12px}.toolRow .link{padding:4px}
 @media(max-width:990px),(max-height:700px){nav button[data-go=storage]{font-size:12.5px;gap:7px;padding:0 7px}#mods .button{padding:0 9px;font-size:12px}#modHeading{font-size:16px}}
+
+.modline .removeMod{display:grid;place-items:center;flex:0 0 32px;height:32px;border:1px solid transparent;border-radius:9px;background:transparent;cursor:pointer}
+.modline .removeMod svg{width:16px;height:16px;color:#ada6be}
+.modline .removeMod:is(:hover,:focus-visible){background:#ff62751a;border-color:#ff627536}
+.modline .removeMod:is(:hover,:focus-visible) svg{color:#ff8595}
+#modalButtons .removeConfirm{background:#bf364b;color:white}
+#modalText .prose{overflow-wrap:anywhere}

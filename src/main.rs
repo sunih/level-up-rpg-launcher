@@ -210,7 +210,7 @@ fn execute(
                 "Instancia LEVEL-UP-RPG creada. Sincronízala para instalar el pack.",
             );
         }
-        "storage" | "clean" | "open_mods" => {
+        "storage" | "clean" | "open_mods" | "remove_mod" => {
             ensure!(
                 payload["root"] == cfg.root,
                 "La instancia cambió. Actualiza los datos."
@@ -231,7 +231,12 @@ fn execute(
                 open(mods.as_os_str())?;
                 return Ok(Value::Null);
             }
-            return storage::inspect(&instance, if a == "clean" { Some(&payload) } else { None });
+            if a == "remove_mod" {
+                ensure!(payload["instance"] == json!(instance), "La instancia cambió.");
+                pack::remove_mod(&instance, payload["file"].as_str().unwrap_or_default(), &log)?;
+            } else {
+                return storage::inspect(&instance, if a == "clean" { Some(&payload) } else { None });
+            }
         }
         "open" => {
             if !instance.exists() && root == state.base.join("Instancia") {
