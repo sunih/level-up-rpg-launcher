@@ -1,9 +1,39 @@
 use crate::{pack, *};
+use std::os::windows::ffi::OsStrExt;
 use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
 use walkdir::WalkDir;
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+pub(crate) fn free_space(root: &Path) -> Option<u64> {
+    let path = root.ancestors().find(|p| p.is_dir())?;
+    let path = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut free = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+pub(crate) fn require_space(root: &Path, size: u64) -> Result<()> {
+    if let Some(free) = free_space(root) {
+        ensure!(free >= size,
+            "No hay suficiente espacio en la unidad. Faltan al menos {} MiB. Libera espacio en Almacenamiento y vuelve a intentarlo.",
+            size.saturating_sub(free).div_ceil(1_048_576));
+    }
+    Ok(())
+}
 
 fn eligible(rel: &Path, age: Duration) -> bool {
     if age.as_secs() < 7 * 86400 || rel.components().count() != 2 {
@@ -65,7 +95,9 @@ pub fn inspect(root: &Path, delete: Option<&Value>) -> Result<Value> {
             }
         }
     }
-    let mut groups = BTreeMap::<String, u64>::new();
+    let mut groups = BTreeMap::<&str, u64>::new();
+    let now = SystemTime::now();
+    let mut largest: Vec<(u64, PathBuf)> = Vec::with_capacity(6);
     let mut total = 0u64;
     let mut files = 0;
     let mut items = vec![];
@@ -74,7 +106,7 @@ pub fn inspect(root: &Path, delete: Option<&Value>) -> Result<Value> {
         let iter = WalkDir::new(root)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|e| pack::ordinary(e.path()).is_ok());
+            .filter_entry(|e| !e.file_type().is_dir() || pack::ordinary(e.path()).is_ok());
         for entry in iter {
             let Ok(e) = entry else {
                 omitted += 1;
@@ -87,7 +119,17 @@ pub fn inspect(root: &Path, delete: Option<&Value>) -> Result<Value> {
                 omitted += 1;
                 continue;
             };
+            use std::os::windows::fs::MetadataExt;
+            if md.file_attributes() & 0x400 != 0 {
+                omitted += 1;
+                continue;
+            }
             let rel = e.path().strip_prefix(root)?;
+            if md.len() > 0 && (largest.len() < 5 || md.len() > largest[4].0) {
+                largest.push((md.len(), rel.to_path_buf()));
+                largest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                largest.truncate(5);
+            }
             let group = match rel.iter().next().and_then(|x| x.to_str()).unwrap_or("") {
                 "mods" => "Mods",
                 "saves" | "world" => "Mundos",
@@ -100,23 +142,21 @@ pub fn inspect(root: &Path, delete: Option<&Value>) -> Result<Value> {
                 "server_local" => "Servidor local",
                 _ => "Otros archivos",
             };
-            *groups.entry(group.to_owned()).or_default() += md.len();
+            *groups.entry(group).or_default() += md.len();
             total += md.len();
             files += 1;
+            if !rel.starts_with("logs") && !rel.starts_with("crash-reports") {
+                continue;
+            }
             if let Ok(changed) = md.modified() {
-                if eligible(
-                    rel,
-                    SystemTime::now()
-                        .duration_since(changed)
-                        .unwrap_or_default(),
-                ) {
+                if eligible(rel, now.duration_since(changed).unwrap_or_default()) {
                     items.push(json!({"path":rel,"size":md.len(),"stamp":format!("{:?}",changed.duration_since(UNIX_EPOCH).unwrap_or_default())}));
                 }
             }
         }
     }
     Ok(
-        json!({"total":total,"groups":groups,"files":files,"items":items,"removed":removed,"skipped":skipped,"omitted":omitted,"root":root}),
+        json!({"total":total,"free":free_space(root),"largest":largest,"groups":groups,"files":files,"items":items,"removed":removed,"skipped":skipped,"omitted":omitted,"root":root}),
     )
 }
 #[cfg(test)]
@@ -147,6 +187,9 @@ mod tests {
         fs::write(root.join("logs/2025-03-08-2.log.gz"), b"abc").unwrap();
         let mut s = inspect(root, None).unwrap();
         assert_eq!(s["total"], 21);
+        assert_eq!(s["largest"].as_array().unwrap().len(), 5);
+        assert!(s["free"].is_u64());
+        assert!(require_space(root, u64::MAX).is_err());
         assert_eq!(s["items"].as_array().unwrap().len(), 2);
         fs::write(root.join("logs/2024-01-03-1.log.gz"), b"changed").unwrap();
         let mut fake = s["items"][0].clone();

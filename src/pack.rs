@@ -46,6 +46,9 @@ struct Mod {
     size: u64,
     sha1: String,
     url: String,
+    // Git blob IDs include a header. They are not the raw Modrinth SHA-1.
+    #[serde(skip)]
+    blob_id: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +63,10 @@ struct Manifest {
 #[serde(default, rename_all = "camelCase")]
 struct State {
     commit: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    source_commit: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    manifest_hash: String,
     updated_at: String,
     managed: Hashes,
 }
@@ -82,10 +89,14 @@ fn read_json<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
 }
 fn read_manifest(root: &Path) -> Manifest {
     let bundled: Manifest = serde_json::from_str(BUNDLED).expect("Manifiesto integrado inválido");
-    for path in [
-        root.join("launcher").join(MANIFEST),
+    let mut paths = [
         instance(root).join(MANIFEST),
-    ] {
+        root.join("launcher").join(MANIFEST),
+    ];
+    if dev(root) {
+        paths.swap(0, 1);
+    }
+    for path in paths {
         let Some(mut active) = read_json::<Manifest>(&path) else {
             continue;
         };
@@ -116,6 +127,30 @@ fn read_manifest(root: &Path) -> Manifest {
     }
     bundled
 }
+// A full commit and the bytes written with it must still match. A manual
+// rebuild or a partial sync cannot turn a local override into a trusted mod.
+fn synced_mods(inst: &Path, state: &State, sha: &str) -> Option<Vec<Mod>> {
+    if sha.len() != 40 || state.source_commit != sha || state.manifest_hash.is_empty() {
+        return None;
+    }
+    let path = safe_path(inst, Path::new(MANIFEST)).ok()?;
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(16_777_217).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 16_777_216 || format!("{:x}", Sha1::digest(&bytes)) != state.manifest_hash {
+        return None;
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
+    if manifest.mods.is_empty()
+        || manifest
+            .mods
+            .iter()
+            .any(|m| !valid_name(&m.file) || !is_jar(&m.file) || m.sha1.len() != 40)
+    {
+        return None;
+    }
+    Some(manifest.mods)
+}
 fn is_client(file: &str, list: &[Mod]) -> bool {
     CLIENT_ONLY.iter().any(|f| f.eq_ignore_ascii_case(file))
         || list
@@ -126,9 +161,15 @@ fn is_jar(file: &str) -> bool {
     file.to_ascii_lowercase().ends_with(".jar")
 }
 fn hash(path: &Path) -> Result<String> {
+    file_digest(path, false)
+}
+fn file_digest(path: &Path, git_blob: bool) -> Result<String> {
     let mut reader =
         File::open(path).with_context(|| format!("No se pudo leer {}", path.display()))?;
     let mut digest = Sha1::new();
+    if git_blob {
+        digest.update(format!("blob {}\0", reader.metadata()?.len()));
+    }
     let mut buf = vec![0u8; 128 * 1024];
     loop {
         let n = reader.read(&mut buf)?;
@@ -138,6 +179,18 @@ fn hash(path: &Path) -> Result<String> {
         digest.update(&buf[..n]);
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+fn matches_mod(path: &Path, expected: &Mod, verify: bool) -> Result<bool> {
+    if expected.size > 0 && expected.size != path.metadata()?.len() {
+        return Ok(false);
+    }
+    if !verify {
+        return Ok(true);
+    }
+    if let Some(blob) = &expected.blob_id {
+        return Ok(blob.eq_ignore_ascii_case(&file_digest(path, true)?));
+    }
+    Ok(expected.sha1.is_empty() || expected.sha1.eq_ignore_ascii_case(&hash(path)?))
 }
 fn valid_name(s: &str) -> bool {
     if s.is_empty()
@@ -215,8 +268,12 @@ pub(crate) fn remove_mod(base: &Path, file: &str, log: Log<'_>) -> Result<()> {
     // Even an unmodified pack file must go to a persistent backup.
     tx.state.managed.remove(&key(&rel));
     tx.stage(&rel, None, None)?;
-    ensure!(tx.changes.len() == 1 && tx.changes[0].save, "El archivo cambió.");
-    tx.apply(log).context("Cierra Minecraft y comprueba los permisos de la carpeta")?;
+    ensure!(
+        tx.changes.len() == 1 && tx.changes[0].save,
+        "El archivo cambió."
+    );
+    tx.apply(log)
+        .context("Cierra Minecraft y comprueba los permisos de la carpeta")?;
     log("ok", &format!("Mod retirado con respaldo: {file}"));
     Ok(())
 }
@@ -245,10 +302,13 @@ fn repo_mods(root: &Path, verify: bool) -> Result<Vec<Mod>> {
 // A token is only ever sent to api.github.com. Follow the archive redirect
 // ourselves and discard the signed URL from error messages.
 fn http() -> Result<Client> {
+    http_timeout(35)
+}
+fn http_timeout(seconds: u64) -> Result<Client> {
     Ok(Client::builder()
-        .user_agent("LEVEL-UP-RPG-Launcher/2.0")
+        .user_agent(concat!("LEVEL-UP-RPG-Launcher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(35))
+        .timeout(Duration::from_secs(seconds))
         .https_only(true)
         .redirect(Policy::none())
         .build()?)
@@ -283,8 +343,9 @@ pub fn login(token: &str) -> Result<String> {
     Ok(user.to_owned())
 }
 fn latest(c: &Client, token: &str) -> Result<String> {
-    let v: Value = api(c, token, &format!("repos/{REPO}/commits/{BRANCH}"))?.json()?;
-    let sha = v["sha"]
+    // The exact ref is small even when a commit changes many large files.
+    let v: Value = api(c, token, &format!("repos/{REPO}/git/ref/heads/{BRANCH}"))?.json()?;
+    let sha = v["object"]["sha"]
         .as_str()
         .context("Falta el identificador de la versión")?;
     ensure!(
@@ -300,6 +361,9 @@ fn remote_mods(c: &Client, token: &str, sha: &str) -> Result<Vec<Mod>> {
         &format!("repos/{REPO}/git/trees/{sha}?recursive=1"),
     )?
     .json()?;
+    parse_remote_mods(&r)
+}
+fn parse_remote_mods(r: &Value) -> Result<Vec<Mod>> {
     ensure!(
         r["truncated"] != true,
         "GitHub devolvió una lista parcial del pack."
@@ -327,16 +391,25 @@ fn remote_mods(c: &Client, token: &str, sha: &str) -> Result<Vec<Mod>> {
         } else {
             "both"
         };
+        let blob = it["sha"]
+            .as_str()
+            .context("Falta la huella de un mod en GitHub.")?;
+        ensure!(
+            blob.len() == 40 && blob.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Huella de archivo inválida en GitHub."
+        );
         mods.insert(
             key,
             Mod {
                 file: file.into(),
                 side: side.into(),
                 size: it["size"].as_u64().unwrap_or(0),
+                blob_id: Some(blob.into()),
                 ..Mod::default()
             },
         );
     }
+    ensure!(!mods.is_empty(), "GitHub no devolvió ningún mod válido.");
     Ok(mods.into_values().collect())
 }
 fn download(c: &Client, token: &str, sha: &str, dest: &Path, log: Log<'_>) -> Result<()> {
@@ -364,6 +437,12 @@ fn download(c: &Client, token: &str, sha: &str, dest: &Path, log: Log<'_>) -> Re
         "Descarga interrumpida por GitHub (HTTP {}).",
         r.status()
     );
+    let expected_size = r.content_length().filter(|v| *v != 0);
+    let parent = dest.parent().context("Destino de descarga incorrecto.")?;
+    if let Some(size) = expected_size {
+        ensure!(size <= MAX_ARCHIVE, "El archivo supera el límite de 4 GiB.");
+        crate::storage::require_space(parent, size)?;
+    }
     let mut file = File::create(dest)?;
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
@@ -380,12 +459,16 @@ fn download(c: &Client, token: &str, sha: &str, dest: &Path, log: Log<'_>) -> Re
             total <= MAX_ARCHIVE,
             "El archivo supera el límite de 4 GiB."
         );
-        file.write_all(&buf[..n])?;
+        file.write_all(&buf[..n]).context(
+            "No se pudo guardar la descarga. Comprueba el espacio libre y los permisos.",
+        )?;
         if total >= next {
-            log(
-                "info",
-                &format!("Descargados {} MiB de GitHub", total / 1_048_576),
-            );
+            let mib = total / 1_048_576;
+            let msg = match expected_size {
+                Some(size) => format!("Descargando el pack · {} % · {mib} MiB", total * 100 / size),
+                None => format!("Descargados {mib} MiB de GitHub"),
+            };
+            log("info", &msg);
             next += 32 * 1_048_576;
         }
     }
@@ -426,6 +509,18 @@ fn unpack(zip_file: &Path, dest: &Path) -> Result<()> {
         "El archivo contiene demasiados elementos."
     );
     let mut bytes = 0u64;
+    let mut required = 0u64;
+    for i in 0..zip.len() {
+        let e = zip.by_index_raw(i)?;
+        if !e.is_dir() && archive_entry(e.name())?.is_some() {
+            required = required.saturating_add(e.size());
+            ensure!(
+                required <= MAX_ARCHIVE * 2,
+                "El pack extraído supera los 8 GiB."
+            );
+        }
+    }
+    crate::storage::require_space(dest, required)?;
     let mut folder = None;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i)?;
@@ -504,6 +599,15 @@ impl Transaction {
         })
     }
     fn stage(&mut self, rel: &Path, source: Option<&Path>, digest: Option<&str>) -> Result<()> {
+        self.stage_file(rel, source, digest, None)
+    }
+    fn stage_file(
+        &mut self,
+        rel: &Path,
+        source: Option<&Path>,
+        digest: Option<&str>,
+        download: Option<&TempDir>,
+    ) -> Result<()> {
         let dst = safe_path(&self.base, rel)?;
         ensure!(
             !dst.exists() || dst.is_file(),
@@ -532,7 +636,17 @@ impl Transaction {
                 return Ok(());
             }
             let tmp = self.temp.path().join(format!("new-{}", self.changes.len()));
-            fs::copy(src, &tmp)?;
+            // Only consume files from our own temporary ZIP extraction. A
+            // checkout or a local server's source must always remain intact.
+            if let Some(dir) = download {
+                ensure!(
+                    src.starts_with(dir.path().join("pack")),
+                    "Descarga no válida."
+                );
+                fs::rename(src, &tmp)?;
+            } else {
+                fs::copy(src, &tmp)?;
+            }
             ensure!(
                 hash(&tmp)? == sha,
                 "El archivo cambió mientras se copiaba. Vuelve a intentarlo."
@@ -579,6 +693,11 @@ impl Transaction {
                 let dst = safe_path(&self.base, &c.rel)?;
                 fs::create_dir_all(dst.parent().unwrap())?;
                 if let Some(old) = &c.old {
+                    if c.save {
+                        // The user may leave the review dialog open for a while.
+                        // Revalidate the whole backup path immediately before use.
+                        safe_path(&self.base, &self.backup.join(&c.rel))?;
+                    }
                     ensure!(Some(hash(&dst)?)==c.before, "Otro proceso modificó {} durante la actualización. Cierra el juego y vuelve a intentarlo.",dst.display());
                     fs::create_dir_all(old.parent().unwrap())?;
                     ensure!(!old.exists(), "Ya existe un respaldo con el mismo nombre.");
@@ -715,6 +834,16 @@ fn conflicts(tx: &mut Transaction, ask: Ask<'_>, log: Log<'_>) -> Result<()> {
     Ok(())
 }
 fn sync_source(src: &Path, dest: &Path, commit: &str, log: Log<'_>, ask: Ask<'_>) -> Result<()> {
+    sync_pack(src, dest, commit, log, ask, None)
+}
+fn sync_pack(
+    src: &Path,
+    dest: &Path,
+    commit: &str,
+    log: Log<'_>,
+    ask: Ask<'_>,
+    download: Option<&TempDir>,
+) -> Result<()> {
     let mut mods = repo_mods(src, true)?;
     ensure!(
         !mods.is_empty(),
@@ -749,10 +878,11 @@ fn sync_source(src: &Path, dest: &Path, commit: &str, log: Log<'_>, ask: Ask<'_>
             m.side = "client".into()
         }
         expected.insert(m.file.to_ascii_lowercase());
-        tx.stage(
+        tx.stage_file(
             &Path::new("mods").join(&m.file),
             Some(&src_file),
             Some(&m.sha1),
+            download,
         )?;
     }
     for name in jars(&dest.join("mods"))? {
@@ -766,14 +896,22 @@ fn sync_source(src: &Path, dest: &Path, commit: &str, log: Log<'_>, ask: Ask<'_>
     manifest.mods = mods;
     manifest.updated_at = Utc::now().to_rfc3339();
     tx.json(MANIFEST, &manifest)?;
-    tx.state.commit = commit.into();
+    tx.state.commit = commit.get(..7).unwrap_or(commit).into();
+    if commit.len() == 40 {
+        tx.state.source_commit = commit.into();
+        tx.state.manifest_hash = tx.state.managed[MANIFEST].clone();
+    } else {
+        tx.state.source_commit.clear();
+        tx.state.manifest_hash.clear();
+    }
     tx.save_state()?;
     tx.apply(log)?;
     log(
         "ok",
         &format!(
-            "{} mods verificados. Versión {commit} aplicada.",
-            manifest.mods.len()
+            "{} mods verificados. Versión {} aplicada.",
+            manifest.mods.len(),
+            commit.get(..7).unwrap_or(commit)
         ),
     );
     Ok(())
@@ -794,7 +932,7 @@ fn remote_sync(root: &Path, token: &str, log: Log<'_>, ask: Ask<'_>) -> Result<(
     log("info", "Preparando mods, scripts y configuración…");
     unpack(&archive, &source)?;
     fs::remove_file(archive)?;
-    sync_source(&source, root, &sha[..7], log, ask)
+    sync_pack(&source, root, &sha, log, ask, Some(&tmp))
 }
 fn rebuild(root: &Path, log: Log<'_>) -> Result<()> {
     let inst = instance(root);
@@ -826,6 +964,7 @@ fn rebuild(root: &Path, log: Log<'_>) -> Result<()> {
             sha1,
             size: path.metadata()?.len(),
             url,
+            blob_id: None,
         });
     }
     ensure!(
@@ -1058,7 +1197,7 @@ fn status(root: &Path, token: &str, check: bool, log: Log<'_>) -> Result<Value> 
     let state: State = read_json(&inst.join(STATE)).unwrap_or_default();
     let mut rev = Revision {
         branch: BRANCH.into(),
-        local: state.commit,
+        local: state.commit.clone(),
         ..Revision::default()
     };
     let mut expected = vec![];
@@ -1076,13 +1215,18 @@ fn status(root: &Path, token: &str, check: bool, log: Log<'_>) -> Result<Value> 
         }
     } else if check && !token.is_empty() {
         let query = (|| -> Result<()> {
-            let c = http()?;
+            let c = http_timeout(10)?;
             let sha = latest(&c, token)?;
             rev.remote = sha[..7].to_string();
-            if rev.local != rev.remote {
+            if rev.local != rev.remote
+                || (!state.source_commit.is_empty() && state.source_commit != sha)
+            {
                 rev.behind = 1;
             }
-            expected = remote_mods(&c, token, &sha)?;
+            expected = match synced_mods(&inst, &state, &sha) {
+                Some(mods) => mods,
+                None => remote_mods(&c, token, &sha)?,
+            };
             Ok(())
         })();
         check_error = query.err().map(|e| e.to_string());
@@ -1121,6 +1265,10 @@ fn status(root: &Path, token: &str, check: bool, log: Log<'_>) -> Result<Value> 
         .into_iter()
         .map(|s| (s.to_ascii_lowercase(), s))
         .collect();
+    let local_sizes: BTreeMap<_, _> = installed
+        .iter()
+        .filter_map(|(key, file)| folder.join(file).metadata().ok().map(|m| (key, m.len())))
+        .collect();
     let extras: Vec<_> = installed
         .values()
         .filter(|f| !mf.mods.iter().any(|m| m.file.eq_ignore_ascii_case(f)))
@@ -1132,14 +1280,11 @@ fn status(root: &Path, token: &str, check: bool, log: Log<'_>) -> Result<Value> 
         let mut ok = false;
         if let Some(name) = installed.get(&m.file.to_ascii_lowercase()) {
             let path = folder.join(name);
-            ok = (m.size == 0 || path.metadata()?.len() == m.size)
-                && (!(check
-                    || !state
-                        .managed
-                        .contains_key(&key(&Path::new("mods").join(name)))
-                        && !state.updated_at.is_empty())
-                    || m.sha1.is_empty()
-                    || m.sha1.eq_ignore_ascii_case(&hash(&path)?));
+            let unmanaged = !state.updated_at.is_empty()
+                && !state
+                    .managed
+                    .contains_key(&key(&Path::new("mods").join(name)));
+            ok = matches_mod(&path, m, check || unmanaged)?;
             if !ok {
                 entry["mismatch"] = json!(true);
             }
@@ -1173,7 +1318,7 @@ fn status(root: &Path, token: &str, check: bool, log: Log<'_>) -> Result<Value> 
         "behind": rev.behind, "ahead":rev.ahead,"dirty":rev.dirty, "usingGit":local,
         "hasLocalServer":server_script(root).is_some(), "mcVersion":mf.mc_version, "neoforge":mf.neoforge,
         "manifestCount":mods.len(), "clientModsCount":installed.len(), "missingClientMods":missing,
-        "mods":mods,"extras":extras,"checkError":check_error,
+        "mods":mods,"extras":extras,"localSizes":local_sizes,"checkError":check_error,
     }))
 }
 pub fn run(action: &str, root: &Path, token: &str, log: Log<'_>) -> Result<Value> {
@@ -1236,16 +1381,33 @@ mod tests {
         put(root, "mods/example.jar", "example");
         put(root, "mods/other.jar", "other");
         let mut state = State::default();
-        state.managed.insert("mods/example.jar".into(), hash(&root.join("mods/example.jar")).unwrap());
+        state.managed.insert(
+            "mods/example.jar".into(),
+            hash(&root.join("mods/example.jar")).unwrap(),
+        );
         fs::write(root.join(STATE), serde_json::to_vec(&state).unwrap()).unwrap();
-        for bad in ["../example.jar", "mods/other.jar", "x:bad.jar", "config.json", "absent.jar"] {
+        for bad in [
+            "../example.jar",
+            "mods/other.jar",
+            "x:bad.jar",
+            "config.json",
+            "absent.jar",
+        ] {
             assert!(remove_mod(root, bad, &quiet).is_err());
         }
         remove_mod(root, "example.jar", &quiet).unwrap();
         assert!(!root.join("mods/example.jar").exists());
         assert_eq!(fs::read(root.join("mods/other.jar")).unwrap(), b"other");
-        let backup = fs::read_dir(root.join(".levelup-respaldo")).unwrap().next().unwrap().unwrap().path();
-        assert_eq!(fs::read(backup.join("mods/example.jar")).unwrap(), b"example");
+        let backup = fs::read_dir(root.join(".levelup-respaldo"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read(backup.join("mods/example.jar")).unwrap(),
+            b"example"
+        );
         remove_mod(root, "other.jar", &quiet).unwrap();
         assert!(jars(&root.join("mods")).unwrap().is_empty());
     }
@@ -1259,6 +1421,47 @@ mod tests {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
+    #[test]
+    fn github_blob_verifies_same_length_jar_and_client_override() {
+        let root = sandbox();
+        let path = root.path().join("example.jar");
+        put(root.path(), "example.jar", "hello\n");
+        let mut tree = json!({"tree":[
+            {"type":"blob","path":"client_mods/example.jar","size":6,
+             "sha":"ce013625030ba8dba906f756967f9e9ca394464a"},
+            {"type":"blob","path":"mods/example.jar","size":6,
+             "sha":"0000000000000000000000000000000000000000"}
+        ]});
+        let mods = parse_remote_mods(&tree).unwrap();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].side, "client");
+        assert!(matches_mod(&path, &mods[0], true).unwrap());
+        put(root.path(), "example.jar", "world\n");
+        assert!(!matches_mod(&path, &mods[0], true).unwrap());
+        tree["tree"][0]["sha"] = json!("invalid");
+        assert!(parse_remote_mods(&tree).is_err());
+        assert!(parse_remote_mods(&json!({"tree":[], "truncated":true})).is_err());
+    }
+
+    #[test]
+    fn downloaded_jar_moves_once_and_cache_requires_exact_version() {
+        let dir = sandbox();
+        let dest = dir.path();
+        let tmp = tempfile::tempdir_in(dest).unwrap();
+        let pack = tmp.path().join("pack");
+        let sha = "abc1234567890123456789012345678901234567";
+        put(&pack, "mods/main.jar", "contents");
+        sync_pack(&pack, dest, sha, &quiet, &|_| Ok(vec![]), Some(&tmp)).unwrap();
+        assert!(!pack.join("mods/main.jar").exists());
+        assert_eq!(fs::read(dest.join("mods/main.jar")).unwrap(), b"contents");
+        let state: State = read_json(&dest.join(STATE)).unwrap();
+        assert_eq!(state.commit, "abc1234");
+        assert_eq!(synced_mods(dest, &state, sha).unwrap().len(), 1);
+        assert!(synced_mods(dest, &state, "abc1234567890123456789012345678901234568").is_none());
+        put(dest, MANIFEST, BUNDLED);
+        assert!(synced_mods(dest, &state, sha).is_none());
+    }
+
     #[test]
     fn portable_status_offline() {
         let t = sandbox();
@@ -1338,6 +1541,7 @@ mod tests {
         put(&dest, "config/custom.toml", "user");
         assert_eq!(instance(root), dest);
         sync_source(root, &dest, "1234567", &quiet, &|_| Ok(vec![])).unwrap();
+        assert_eq!(fs::read(root.join("mods/main.jar")).unwrap(), b"good");
         assert_eq!(fs::read(dest.join("mods/main.jar")).unwrap(), b"good");
         assert!(dest.join("mods/visual.jar").is_file());
         assert!(!dest.join("mods/custom.jar").exists());

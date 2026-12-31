@@ -1,6 +1,6 @@
 [package]
 name = "level-up-rpg"
-version = "2.1.2"
+version = "2.2.0"
 description = "Launcher portátil para LEVEL UP+ RPG"
 edition = "2021"
 build = "build.rs"
@@ -24,7 +24,7 @@ walkdir = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = { version = "0.15", default-features = false }
 windows = { version = "0.62", features = ["Foundation","System","Win32_System_WinRT","Win32_UI_Shell","Win32_System_Com","Win32_System_Ole","Win32_System_Variant"] }
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography","Win32_Foundation","Win32_System_Threading","Win32_System_LibraryLoader","Win32_System_Diagnostics_ToolHelp","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography","Win32_Foundation","Win32_Storage_FileSystem","Win32_System_Threading","Win32_System_LibraryLoader","Win32_System_Diagnostics_ToolHelp","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Security"] }
 
 [profile.release]
 opt-level = "s"

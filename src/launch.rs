@@ -4,8 +4,9 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     env, fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -74,7 +75,11 @@ fn launcher(kind: &str, path: PathBuf) -> Launcher {
         "ultimmc" => "UltimMC",
         "prism" => "Prism Launcher",
         "polymc" => "PolyMC",
-        "sk" => "SKlauncher",
+        "sk" => path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.to_ascii_lowercase().starts_with("sklauncher-"))
+            .unwrap_or("SKlauncher"),
         "official" => "Minecraft Launcher",
         _ => path
             .file_stem()
@@ -152,15 +157,55 @@ fn locations(base: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+// Accept the versioned filenames used for portable SKlauncher downloads.
+// Only inspect the dedicated SKlauncher folder, never arbitrary downloads.
+fn versioned_sk(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    fs::read_dir(dir)
+        .ok()?
+        .take(256)
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+            let version = stem.strip_prefix("sklauncher-")?;
+            let version = version.strip_prefix('v').unwrap_or(version);
+            if version.len() > 32 || !version.contains('.') {
+                return None;
+            }
+            let numbers = version
+                .split('.')
+                .map(|s| {
+                    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    s.parse::<u32>().ok()
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let extension = path.extension()?;
+            let exe = extension.eq_ignore_ascii_case("exe");
+            if (!exe && !extension.eq_ignore_ascii_case("jar"))
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            Some((numbers, exe, path))
+        })
+        .max()
+        .map(|(_, _, path)| path)
+}
+
 fn candidates(base: &Path, config: &Config, selected: Option<&Path>) -> Vec<Launcher> {
     let mut found = Vec::<Launcher>::new();
-    let mut add = |candidate: Launcher| {
-        if !found.iter().any(|l| same(&l.path, &candidate.path)) && candidate.path.is_file() {
-            found.push(candidate);
+    let mut add = |kind: &str, path: PathBuf| {
+        if path.is_file() && !found.iter().any(|l| same(&l.path, &path)) {
+            found.push(launcher(kind, path));
         }
     };
     if let Some(chosen) = explicit(base, config) {
-        add(chosen);
+        add(&chosen.kind, chosen.path);
     }
     let mut dirs = locations(base);
     if let Some(root) = selected
@@ -169,31 +214,48 @@ fn candidates(base: &Path, config: &Config, selected: Option<&Path>) -> Vec<Laun
         .and_then(Path::parent)
     {
         if on_drive(base, root) {
+            dirs.retain(|dir| !same(dir, root));
             dirs.insert(0, root.to_owned());
         }
     }
     for dir in dirs.into_iter().filter(|p| p.is_dir()) {
+        let has_instances = dir.join("instances").is_dir();
         for &(kind, stem, _) in MMC {
             let file = format!("{stem}.exe");
-            add(launcher(kind, dir.join(&file)));
-            add(launcher(kind, dir.join(stem).join(&file)));
+            add(kind, dir.join(&file));
+            let folder = dir.join(stem);
+            if folder.is_dir() {
+                add(kind, folder.join(&file));
+                add(kind, folder.join("bin").join(&file));
+            }
+            if dir
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+                || has_instances
+            {
+                add(kind, dir.join("bin").join(&file));
+            }
         }
+        let sk = dir.join("SKlauncher");
         for file in ["SKlauncher.exe", "SKlauncher.jar"] {
-            add(launcher("sk", dir.join(file)));
-            add(launcher("sk", dir.join("SKlauncher").join(file)));
+            add("sk", dir.join(file));
+            add("sk", sk.join(file));
+        }
+        if let Some(path) = versioned_sk(&sk) {
+            add("sk", path);
         }
         for file in [
             "MinecraftLauncher.exe",
             "Minecraft Launcher/MinecraftLauncher.exe",
             "Microsoft/WindowsApps/Minecraft.exe",
         ] {
-            add(launcher("official", dir.join(file)));
+            add("official", dir.join(file));
         }
     }
-    add(launcher(
+    add(
         "official",
         volume(base).join("XboxGames/Minecraft Launcher/Content/Minecraft.exe"),
-    ));
+    );
     found
 }
 
@@ -204,7 +266,11 @@ fn setting(file: &Path, key: &str) -> Option<String> {
     fs::read_to_string(file).ok()?.lines().find_map(|line| {
         let (k, v) = line.split_once('=')?;
         let v = v.trim().trim_matches('"');
-        (k.trim() == key && !v.is_empty()).then(|| v.replace("\\\\", "\\"))
+        (k.trim_start_matches('\u{feff}')
+            .trim()
+            .eq_ignore_ascii_case(key)
+            && !v.is_empty())
+        .then(|| v.replace("\\\\", "\\"))
     })
 }
 
@@ -222,11 +288,24 @@ fn cfg_file(kind: &str, root: &Path) -> PathBuf {
 }
 
 fn instances_dir(kind: &str, root: &Path) -> PathBuf {
-    root.join(
+    let path = root.join(
         setting(&cfg_file(kind, root), "InstanceDir")
             .as_deref()
             .unwrap_or("instances"),
-    )
+    );
+    // Windows resolves these segments before opening a normal DOS path.
+    // Pass a stable path to both the chooser and the launch plan.
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            part => clean.push(part.as_os_str()),
+        }
+    }
+    clean
 }
 
 fn roots(base: &Path, app: &Launcher) -> Vec<PathBuf> {
@@ -240,7 +319,11 @@ fn roots(base: &Path, app: &Launcher) -> Vec<PathBuf> {
             push_unique(&mut out, parent.to_owned());
         }
     }
-    if matches!(app.kind.as_str(), "prism" | "polymc") && !dir.join("portable.txt").is_file() {
+    if matches!(app.kind.as_str(), "prism" | "polymc")
+        && !out
+            .iter()
+            .any(|folder| folder.join("portable.txt").is_file())
+    {
         if let Some(roaming) = env::var_os("APPDATA")
             .map(PathBuf::from)
             .filter(|p| on_drive(base, p))
@@ -288,13 +371,13 @@ fn metadata(root: &Path) -> (String, String) {
     if !fs::metadata(&path).is_ok_and(|m| m.len() <= 1024 * 1024) {
         return (version, loader);
     }
-    if let Some(pack) = fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-    {
+    if let Some(pack) = fs::read(path).ok().and_then(|b| {
+        serde_json::from_slice::<Value>(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()
+    }) {
         for item in pack["components"].as_array().into_iter().flatten() {
             let v = item["version"]
                 .as_str()
+                .filter(|v| !v.is_empty())
                 .or_else(|| item["cachedVersion"].as_str())
                 .unwrap_or("");
             match item["uid"].as_str().unwrap_or("") {
@@ -310,28 +393,50 @@ fn metadata(root: &Path) -> (String, String) {
     (version, loader)
 }
 
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
 pub fn discover(base: &Path, config: &Config) -> Value {
-    let launchers = candidates(base, config, None);
+    let configured = base.join(config.root.trim().trim_matches('"'));
+    let selected = (!config.root.is_empty()
+        && on_drive(base, &configured)
+        && !configured.components().any(|c| c == Component::ParentDir))
+    .then_some(configured.as_path());
+    let launchers = candidates(base, config, selected);
     let mut instances = Vec::<Instance>::new();
+    let mut scanned = HashSet::new();
+    let mut seen = HashSet::new();
     for app in launchers.iter().filter(|a| is_mmc(&a.kind)) {
         for data in roots(base, app) {
             let dir = instances_dir(&app.kind, &data);
-            if !on_drive(base, &dir) {
+            if !on_drive(base, &dir) || !scanned.insert(path_key(&dir)) {
                 continue;
             }
             let Ok(entries) = fs::read_dir(dir) else {
                 continue;
             };
             for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    continue;
+                }
                 let root = entry.path();
                 let cfg = root.join("instance.cfg");
                 if !cfg.is_file() {
                     continue;
                 }
                 let path = game_dir(&root, &app.kind);
-                if instances.iter().any(|i| same(&i.path, &path)) {
+                if !seen.insert(path_key(&path)) {
                     continue;
                 }
+                // JavaScript compares the selected path as a string. Preserve
+                // its spelling when InstanceDir was normalized on Windows.
+                let path = selected
+                    .filter(|p| same(p, &path))
+                    .map(Path::to_owned)
+                    .unwrap_or(path);
                 let id = entry.file_name().to_string_lossy().into_owned();
                 let name = setting(&cfg, "name").unwrap_or_else(|| id.clone());
                 let (version, loader) = metadata(&root);
@@ -348,7 +453,7 @@ pub fn discover(base: &Path, config: &Config) -> Value {
     }
     for dir in locations(base) {
         let path = dir.join(".minecraft");
-        if path.is_dir() && !instances.iter().any(|i| same(&i.path, &path)) {
+        if path.is_dir() && seen.insert(path_key(&path)) {
             let kind = launchers
                 .iter()
                 .find(|a| matches!(a.kind.as_str(), "sk" | "official"))
@@ -363,7 +468,7 @@ pub fn discover(base: &Path, config: &Config) -> Value {
             });
         }
     }
-    instances.sort_by_key(|i| {
+    instances.sort_by_cached_key(|i| {
         (
             i.loader != "NeoForge 21.1.268" || i.version != "1.21.1",
             i.version != "1.21.1",
@@ -382,6 +487,23 @@ fn options(base: &Path, config: &Config, selected: Option<&Path>) -> Result<Vec<
         );
         return Ok(vec![app]);
     }
+    // A selected portable instance usually identifies its launcher directly.
+    // Avoid scanning every candidate location again for preview and play.
+    if let Some(parent) = selected.and_then(instance_root).and_then(Path::parent) {
+        if let Some(data) = parent.parent().filter(|p| on_drive(base, p)) {
+            for &(kind, stem, _) in MMC {
+                if !matches!(config.kind.as_str(), "" | "auto") && config.kind != kind {
+                    continue;
+                }
+                let file = format!("{stem}.exe");
+                for path in [data.join(&file), data.join("bin").join(&file)] {
+                    if path.is_file() && same(&instances_dir(kind, data), parent) {
+                        return Ok(vec![launcher(kind, path)]);
+                    }
+                }
+            }
+        }
+    }
     let mut found = candidates(base, config, selected);
     if !matches!(config.kind.as_str(), "auto" | "") {
         found.retain(|app| app.kind == config.kind);
@@ -399,6 +521,7 @@ fn java(base: &Path, dir: &Path) -> Result<PathBuf> {
         dir.join("runtime/bin"),
         dir.join("java/bin"),
         base.join("jre/bin"),
+        base.join("runtime/bin"),
         base.join("java/bin"),
     ];
     if let Some(home) = env::var_os("JAVA_HOME")
@@ -638,6 +761,83 @@ mod tests {
         fs::write(&exe, b"test fixture, never run").unwrap();
         config.executable = exe.to_string_lossy().into_owned();
         (dir, config)
+    }
+
+    #[test]
+    fn versioned_sk_picks_numeric_release_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("SKlauncher");
+        fs::create_dir(&dir).unwrap();
+        for name in [
+            "SKlauncher-3.9.jar",
+            "SKlauncher-3.10.jar",
+            "SKlauncher-3.10.exe",
+            "SKlauncher-9.0-setup.exe",
+            "SKlauncher-8.0.bat",
+            "other-11.0.exe",
+        ] {
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        fs::create_dir(dir.join("SKlauncher-10.0.exe")).unwrap();
+        assert_eq!(versioned_sk(&dir), Some(dir.join("SKlauncher-3.10.exe")));
+    }
+
+    #[test]
+    fn portable_bin_and_bom_metadata_work_without_an_explicit_exe() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("Mi carpeta");
+        let exe = data.join("bin/PrismLauncher.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"fixture").unwrap();
+        fs::write(data.join("portable.txt"), b"").unwrap();
+        fs::write(
+            data.join("prismlauncher.cfg"),
+            "\u{feff}InstanceDir=./instances\n",
+        )
+        .unwrap();
+        // Deliberately use a mixed slash so selecting a manually typed path
+        // still matches the path serialized for the instance chooser.
+        let root = data.join("instances/My ID");
+        let game = root.join("minecraft");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(root.join("instance.cfg"), "\u{feff}name=Display\n").unwrap();
+        fs::write(
+            root.join("mmc-pack.json"),
+            concat!(
+                "\u{feff}",
+                r#"{"components":[{"uid":"net.minecraft","version":"","cachedVersion":"1.21.1"}]}"#
+            ),
+        )
+        .unwrap();
+        let cfg = Config {
+            root: game.to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        let known = discover(temp.path(), &cfg);
+        let info = known["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["path"] == json!(game))
+            .unwrap_or_else(|| panic!("Missing game folder {game:?} in {known}"));
+        assert_eq!(info["name"], "Display");
+        assert_eq!(info["version"], "1.21.1");
+        let p = command_plan(temp.path(), &game, &cfg).unwrap();
+        assert_eq!(p.program, exe);
+        assert_eq!(p.args[1], data.to_string_lossy().as_ref());
+        assert_eq!(p.args[3], "My ID");
+    }
+
+    #[test]
+    fn sibling_instance_folder_resolves_to_a_clean_path() {
+        let (dir, cfg) = fixture("multimc", "MultiMC.exe");
+        let data = dir.path().join("launcher");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("multimc.cfg"), "InstanceDir=../Mis juegos\n").unwrap();
+        assert_eq!(
+            instances_dir(&cfg.kind, &data),
+            dir.path().join("Mis juegos")
+        );
     }
 
     #[test]

@@ -4,36 +4,65 @@ const invoke=(action,payload=null)=>window.__TAURI__.core.invoke('request',{acti
 const win=window.__TAURI__.window.getCurrentWindow();
 const titles={home:'Inicio',mods:'Mods',storage:'Almacenamiento',activity:'Actividad',settings:'Ajustes',server:'Servidor local'};
 const names={auto:'Automático',multimc:'MultiMC',ultimmc:'UltimMC',polymc:'PolyMC',prism:'Prism Launcher',sk:'SKlauncher',official:'Minecraft Launcher',custom:'Personalizado'};
-const actions={remove_mod:'Guardando el mod en el respaldo…',status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
+const actions={backups:'Leyendo respaldos…',restore_mod:'Recuperando el mod…',remove_mod:'Guardando el mod en el respaldo…',status:'Revisando la instancia y el repositorio…',check:'Verificando archivos…',sync:'Sincronizando el pack…',play:'Abriendo el launcher…',create:'Creando instancia…',save:'Guardando ajustes…',login:'Verificando acceso a GitHub…',logout:'Cerrando sesión…',rebuild:'Generando manifiesto…',server:'Preparando el servidor…'};
 let savedForm=null,busy=false,page='home',timeout,dialogAction,st=null,menuItems=[],lastChecked=0;
 const logs=[],dlg=$('dialog');
 function el(tag,cls,value){
  const n=document.createElement(tag);if(cls)n.className=cls;
  if(value!=null)n.textContent=value;return n
 }
-function time(){return new Date().toLocaleTimeString('es-ES',{hour12:false})}
+let logFrame=0;
+const formatClock=new Intl.DateTimeFormat('es-ES',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+const clock=()=>formatClock.format(new Date());
+function filteredLogs(){
+ const q=$('logSearch').value.trim().toLowerCase(),mode=$('logFilter').value;
+ return logs.filter(v=>(mode==='all'||v.level==='error'||(mode==='issues'&&v.level==='warn'))&&v.text.toLowerCase().includes(q))
+}
 function log(text,level='info'){
- logs.push({time:time(),text,level});if(logs.length>260)logs.shift();
- if(page==='activity') {drawLogs();document.querySelector('main').scrollTop=1e7}
+ logs.push({time:clock(),text,level});if(logs.length>260)logs.shift();
+ if(page==='activity'&&!logFrame)logFrame=requestAnimationFrame(()=>{
+  logFrame=0;if(page!=='activity')return;
+  const main=document.querySelector('main'),follow=main.scrollHeight-main.clientHeight-main.scrollTop<56;
+  drawLogs();if(follow)main.scrollTop=main.scrollHeight
+ })
  if(busy && level==='info')txt('busyLabel',text)
 }
 function drawLogs(){
  const list=$('logs');list.replaceChildren();
- if(!logs.length)list.append(el('p','empty','No hay actividad en esta sesión.'));
- for(const v of logs){let line=el('div','entry '+v.level);line.append(el('time','',v.time),el('span','',v.text));list.append(line)}
+ const visible=filteredLogs();
+ if(!visible.length)list.append(el('p','empty',logs.length?'No hay coincidencias.':'No hay actividad en esta sesión.'));
+ for(const v of visible){let line=el('div','entry '+v.level);line.append(el('time','',v.time),el('span','',v.text));list.append(line)}
 }
 function toast(msg,error=false){
  clearTimeout(timeout);txt('toast',msg);$('toast').className=error?'error':'';$('toast').hidden=false;
  timeout=setTimeout(()=>$('toast').hidden=true,error?7800:3400)
 }
 function tag(id,label,type=''){txt(id,label);$(id).className='tag '+type}
-function nav(next){
+function editingSettings(){
+ return page==='settings'&&savedForm!==null&&JSON.stringify(readConfig())!==savedForm
+}
+function markForm(){ $('unsaved').hidden=!editingSettings();$('command').hidden=true }
+function guardChanges(then){
+ if(!editingSettings())return then();
+ modal('Cambios sin guardar','settings','Puedes guardar los ajustes antes de continuar o volver a la última configuración guardada.','Guardar y continuar',async()=>{
+  if(await run('save',readConfig()))then()
+ });
+ const b=el('button','button','Descartar');b.onclick=()=>{dlg.close();settings();then()};$('modalButtons').prepend(b)
+}
+function nav(next,force=false){
+ if(!force&&editingSettings()){
+  if(next===page)return;
+  return guardChanges(()=>nav(next,true))
+ }
+ $('toast').hidden=true;
  if(!st&&next!=='activity'&&next!=='home')return;
  closeMenu();page=next;
  for(const key in titles)$(key).hidden=key!==next;
  for(const b of document.querySelectorAll('nav [data-go]')){b.classList.toggle('active',b.dataset.go===next);b.setAttribute('aria-current',b.dataset.go===next?'page':'false')}
  txt('pageName',titles[next]);document.querySelector('main').scrollTop=0;
- if(next==='mods')drawMods();if(next==='storage')measure();
+ if(next==='mods')showBackups(false);
+ else if(backupView){backupView=false;$('backupList').replaceChildren();$('backupPane').hidden=true;$('mods').classList.remove('showBackups')}
+ if(next==='storage')measure();
  if(next==='activity')drawLogs();
  if(next==='settings')settings()
 }
@@ -70,17 +99,72 @@ function draw(){
  $('startServer').disabled=!st.hasLocalServer;
  txt('srvDesc',st.hasLocalServer?'Hay un script de inicio en la carpeta seleccionada. Comprueba su procedencia antes de ejecutarlo.':'No se encontró un script de inicio en la instancia seleccionada.');
  txt('serverPath',c.root+'\\server_local\\iniciar_servidor.bat');
- if(page==='mods')drawMods();if(page==='settings')settings();
+ if(page==='mods'&&!backupView)drawMods();if(page==='settings'&&!editingSettings())settings();
+}
+const collator=new Intl.Collator('es',{numeric:true,sensitivity:'base'});
+let backupView=false;
+const context=()=>({root:st.config.root,instance:st.instanceDir});
+function showBackups(active){
+ backupView=active;
+ $('mods').classList.toggle('showBackups',active);$('backupPane').hidden=!active;
+ document.querySelector('main').scrollTop=0;
+ if(!active){$('backupList').replaceChildren();drawMods()}
+}
+async function backups(){
+ if(busy)return;
+ const source=context();
+ const list=await run('backups',source);
+ if(!list||page!=='mods'||source.instance!==st.instanceDir)return;
+ showBackups(true);
+ txt('backupStats',list.length+' JAR · '+bytes(list.reduce((n,m)=>n+m.size,0)));
+ const box=$('backupList');box.replaceChildren();
+ if(!list.length)box.append(el('p','empty','Aún no hay mods para restaurar en esta instancia.'));
+ for(const entry of list){
+  const id=entry.batch;
+  const date=new Date(Date.UTC(+id.slice(0,4),+id.slice(4,6)-1,+id.slice(6,8),+id.slice(9,11),+id.slice(11,13),+id.slice(13,15)));
+  const row=el('div','modline'),tile=el('div','tile violet'),info=el('div'),btn=el('button','button tint','Restaurar');
+  tile.innerHTML=icon('box');
+  info.append(el('b','',entry.file),el('p','',date.toLocaleString('es-ES')+' · '+bytes(entry.size)+(entry.occupied?' · Ya existe en Mods':'')));
+  btn.disabled=entry.occupied;
+  btn.setAttribute('aria-label','Restaurar '+entry.file);
+  btn.onclick=()=>modal('¿Restaurar este mod?','history',entry.file+' volverá a la carpeta de mods. Cierra Minecraft antes de continuar.','Restaurar',async()=>{
+   if(await run('restore_mod',{...source,entry})){
+    $('search').value=entry.file;$('filter').value='all';showBackups(false)
+   }else if(page==='mods')await backups()
+  });
+  row.append(tile,info,btn);box.append(row)
+ }
 }
 function drawMods(){
  const scope=$('filter').value,q=$('search').value.trim().toLowerCase();
- const matched=[...st.mods,...(st.extras||[]).map(file=>({file,extra:true,installed:true}))].filter(m=>m.file.toLowerCase().includes(q) && (scope==='all'||(scope==='extra'&&m.extra)||(scope==='bad'&&!m.installed)||(scope==='ok'&&m.installed)||(scope==='client'&&m.side==='client')));
- txt('modHeading',st.manifestCount+' mods en el pack');
- txt('modSummary',st.clientModsCount+' JAR locales · '+st.missingClientMods.length+' por revisar · '+(st.extras||[]).length+' adicionales · '+matched.length+' visibles');
+ const extra=st.extras||[],all=st.mods.concat(extra.map(file=>({file,extra:true,installed:true})));
+ const counts={all:all.length,ok:all.filter(m=>m.installed).length,missing:st.mods.filter(m=>!m.installed&&!m.mismatch).length,mismatch:st.mods.filter(m=>m.mismatch).length,extra:extra.length};
+ const chips=$('modChips');
+ if(!chips.childElementCount){
+  for(const [key,title] of Object.entries({all:'Todos',ok:'Instalados',missing:'Faltan',mismatch:'Diferentes',extra:'Adicionales'})){
+   const chip=el('button','',title);chip.dataset.scope=key;chip.append(el('b'));
+   chip.onclick=()=>{$('filter').value=key;drawMods()};chips.append(chip)
+  }
+ }
+ for(const b of chips.children){
+  const id=b.dataset.scope;b.lastElementChild.textContent=counts[id];b.setAttribute('aria-pressed',String(scope===id));
+ }
+ const size=m=>st.localSizes?.[m.file.toLowerCase()]??m.size??0;
+ const priority=m=>!m.installed?0:m.extra?1:2;
+ const mode=$('sortMods').value;
+ const matched=all.filter(m=>m.file.toLowerCase().includes(q)&&(scope==='all'||(scope==='extra'&&m.extra)||(scope==='bad'&&!m.installed)||(scope==='ok'&&m.installed)||(scope==='missing'&&!m.installed&&!m.mismatch)||(scope==='mismatch'&&m.mismatch)||(scope==='client'&&m.side==='client')));
+ matched.sort((a,b)=>(mode==='size'?size(b)-size(a):mode==='attention'?priority(a)-priority(b):0)||collator.compare(a.file,b.file));
+ txt('modHeading',st.manifestCount+' mods del pack');
+ const local=matched.filter(m=>m.installed||m.mismatch);
+ txt('modSummary',matched.length+' visibles · '+local.length+' locales · '+bytes(local.reduce((n,m)=>n+size(m),0)));
  const frag=document.createDocumentFragment();
  for(const m of matched){
   const row=el('div','modline');row.innerHTML='<div class="tile">'+icon('box')+'</div>';
-  const info=el('div');info.append(el('b','',m.file),el('p','',(m.extra?'Fuera del manifiesto':m.side==='client'?'Solo cliente':'Cliente y servidor')+(m.size?'  ·  '+(m.size/1048576).toLocaleString('es-ES',{maximumFractionDigits:2})+' MB':'')+(m.url?'  ·  Con enlace de descarga':'')));
+  const detail=[m.extra?'Fuera del pack':m.side==='client'?'Solo cliente':'Cliente y servidor'];
+  if(size(m))detail.push(bytes(size(m))+(m.installed||m.mismatch?'':' en el pack'));
+  if(m.mismatch&&m.size&&size(m)!==m.size)detail.push('Pack · '+bytes(m.size));
+  const info=el('div');info.append(el('b','',m.file),el('p','',detail.join('  ·  ')));
+  row.classList.toggle('needsReview',!m.installed);row.classList.toggle('additional',!!m.extra);
   if(m.sha1)info.title='SHA-1  '+m.sha1;
   row.append(info,el('span','tag '+(m.installed?'ok':'warn'),m.extra?'Adicional':m.installed?'Instalado':m.mismatch?'Diferente':'Falta'));
   if(m.installed||m.mismatch){
@@ -98,7 +182,10 @@ function drawMods(){
   }
   frag.append(row)
  }
- if(!matched.length)frag.append(el('p','empty','No hay mods con estos filtros.'));
+ if(!matched.length){
+  const empty=el('div','empty','No hay mods con estos filtros.');
+  const reset=el('button','link','Mostrar todos');reset.onclick=()=>{$('search').value='';$('filter').value='all';drawMods()};empty.append(reset);frag.append(empty)
+ }
  $('modList').replaceChildren(frag)
 }
 function kindHelp(){
@@ -120,7 +207,7 @@ function settings(){
  }
  options.value=c.root;if(options.selectedIndex===-1)options.value='';
  $('root').value=c.root;$('kind').value=c.kind;$('exe').value=c.executable;$('iid').value=c.instanceId;
- $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;savedForm=JSON.stringify(readConfig());
+ $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;savedForm=JSON.stringify(readConfig());$('unsaved').hidden=true;
  $('command').hidden=true;kindHelp()
 }
 function readConfig(){
@@ -138,6 +225,7 @@ function extraButton(title,action){
  const btn=el('button','button',title);btn.dataset.act=action;$('modalButtons').prepend(btn)
 }
 function account(){
+ if(editingSettings())return guardChanges(account);
  if(st?.githubLoggedIn){
   modal('GitHub','github','Conectado como @'+st.githubUser+'. Al salir se eliminará la sesión cifrada de este equipo.','Cerrar sesión',()=>run('logout'));return
  }
@@ -160,7 +248,7 @@ function repo(){
 }
 function askSync(){
  if(!st.usingGit&&!st.githubLoggedIn)return account();
- modal('Sincronizar el pack','download','Se actualizarán mods, KubeJS y configuraciones. Si hay mods adicionales o diferentes podrás elegir cuáles conservar antes de aplicar los cambios. Cierra el juego antes de continuar.','Sincronizar',()=>run('sync',{root:st.config.root}));
+ modal('Sincronizar el pack','download','Se actualizarán mods, KubeJS y configuraciones. Si hay mods adicionales o diferentes podrás elegir cuáles conservar antes de aplicar los cambios. Cierra el juego antes de continuar.','Sincronizar',()=>run('sync',context()));
  $('modalText').append(el('code','path',st.instanceDir),el('p','hint',st.clientModsCount+' archivos .jar en esta carpeta. Comprueba que corresponda al pack.'));
  extraButton('Cambiar carpeta','settings')
 }
@@ -169,10 +257,10 @@ function play(){
   return modal('Configura el launcher','layers',st.plan.error,'Abrir ajustes',()=>nav('settings'))
  }
  if(st.missingClientMods.length||st.behind){
-  modal('Revisa la instancia','info',st.missingClientMods.length?'Hay '+st.missingClientMods.length+' mods que faltan o no coinciden. Puedes sincronizar antes de iniciar o continuar con la instalación actual.':'Hay una actualización disponible. Puedes jugar con la versión local o sincronizar primero.','Jugar igualmente',()=>run('play',{root:st.config.root}));
+  modal('Revisa la instancia','info',st.missingClientMods.length?'Hay '+st.missingClientMods.length+' mods que faltan o no coinciden. Puedes sincronizar antes de iniciar o continuar con la instalación actual.':'Hay una actualización disponible. Puedes jugar con la versión local o sincronizar primero.','Jugar igualmente',()=>run('play',context()));
   extraButton('Sincronizar','sync');return
  }
- return run('play',{root:st.config.root})
+ return run('play',context())
 }
 async function run(action,payload=null){
  if(busy)return;
@@ -183,18 +271,25 @@ async function run(action,payload=null){
  try{
   let res=await invoke(action,payload);
   if(res?.config){
+   if(['save','create'].includes(action))savedForm=null;
    st=res;draw();
-   if(action==='remove_mod'){lastChecked=0;toast('Mod retirado. Consulta la ruta del respaldo en Actividad.')}
+   if(action==='remove_mod'||action==='restore_mod')lastChecked=0;
    if(action==='status')log('Instancia activa · '+st.instanceDir);
    if(st.packChecked){
-    lastChecked=time();
+    lastChecked=clock();
     log(st.checkError?'Repositorio inaccesible. Verificación local completada.':st.remoteCommit?'Repositorio verificado · '+st.remoteCommit:'Manifiesto local verificado.');
     toast(st.checkError?'No se pudo consultar el repositorio. Se revisaron los archivos locales.':(!st.remoteCommit?'Verificación local completada.':st.behind?'Hay una actualización disponible.':'Verificación completada.')+' '+st.missingClientMods.length+' mods por revisar.',!!st.checkError)
    }
+   if(action==='remove_mod')toast('Mod retirado. Puedes recuperarlo desde Respaldos.');
+   if(action==='restore_mod')toast('Mod restaurado en la carpeta de mods.');
    if(!st.packChecked&&['save','create','login','logout','sync','rebuild','server'].includes(action)){
     lastChecked=0;
     toast({save:'Ajustes guardados.',create:'Instancia creada. Sincroniza para instalar los mods.',login:'Acceso al repositorio verificado.',logout:'Sesión eliminada.',sync:'Sincronización terminada.',rebuild:'Manifiesto actualizado.',server:'Se solicitó el inicio del servidor.'}[action])
    }
+  }
+  if(res?.config){
+   txt('checkedAt',lastChecked?'Revisión · '+lastChecked:'');
+   $('checkedAt').title=lastChecked?'Última verificación del modpack':'';
   }
   if(action==='play'){
     if(res.close)await win.close();else toast(res.message)
@@ -207,13 +302,16 @@ async function run(action,payload=null){
    const fallback=await invoke('fallback').catch(()=>null);
    if(fallback){st=fallback;draw();nav('settings')}
   }
- }finally{clearTimeout(timer);$('busy').hidden=true;busy=false}
+ }finally{
+  clearTimeout(timer);$('busy').hidden=true;busy=false;
+  if(pendingMeasure){pendingMeasure=false;if(page==='storage'&&st)queueMicrotask(()=>measure())}
+ }
 }
 async function act(key,node){
  if(key==='dismiss'){dlg.close();return}
  if(key==='clear'){logs.length=0;drawLogs();return}
  if(key==='copy'){
-  try{await navigator.clipboard.writeText(logs.map(v=>v.time+'  '+v.text).join('\n'));toast('Registro copiado.')}catch{toast('No se pudo copiar. Selecciona el texto del registro.',true)}return
+  try{await navigator.clipboard.writeText(filteredLogs().map(v=>v.time+'  '+v.text).join('\n'));toast('Registro copiado.')}catch{toast('No se pudo copiar. Selecciona el texto del registro.',true)}return
  }
  if(busy){return}
  if(key==='tokenPage'){node.disabled=true;try{await invoke('token_page');node.innerHTML=icon('external')+'Volver a abrir GitHub'}catch(e){$('modalText').append(el('p','error',String(e)))}finally{node.disabled=false}return}
@@ -221,7 +319,10 @@ async function act(key,node){
  if(dlg.open)dlg.close();
  if(!st){if(key==='account')return account();return run('status')}
  switch(key){
-  case 'open_mods':return run('open_mods',{root:st.config.root});
+  case 'backups':return backups();
+  case 'modsBack':return showBackups(false);
+  case 'open_backups':return run(key,context());
+  case 'open_mods':return run('open_mods',context());
   case 'storage':return measure();
   case 'reviewClean':return reviewClean();
   case 'play':return play();
@@ -240,15 +341,15 @@ async function act(key,node){
   case 'save':return run('save',readConfig());
   case 'pickFolder':case 'pickExe':{
    const file=key==='pickExe',p=await run('pick',{file});
-   if(p){$(file?'exe':'root').value=p;if(!file){$('instance').value=p;$('iid').value=''}$('command').hidden=true}return
+   if(p){$(file?'exe':'root').value=p;if(!file){$('instance').value=p;$('iid').value=''}markForm()}return
   }
   case 'preview':{
    const r=await run('preview',readConfig());if(!r)return;
    const p=r.plan;txt('command',p.error||[p.program,...p.args].map(s=>/\s/.test(s)?'"'+s+'"':s).join(' '));$('command').hidden=false;return
   }
   case 'create':return modal('Crear instancia','layers','Se creará LEVEL-UP-RPG para Minecraft 1.21.1 y NeoForge 21.1.268 en el launcher seleccionado. Se guardarán los ajustes y se restablecerán el ID y los argumentos. Las instancias existentes se conservan.','Crear instancia',async()=>{if(await run('create',readConfig()))nav('home')});
-  case 'server':return modal('Iniciar servidor','server','Se ejecutará el script de servidor de la carpeta elegida. Continúa solo si conoces su procedencia.','Iniciar servidor',()=>run('server',{root:st.config.root}));
-  case 'rebuild':return modal('Regenerar manifiesto','list','Solo para quien desarrolla el pack. Reemplaza el manifiesto local con todos los JAR de esta instancia y consulta sus hashes SHA-1 en Modrinth.','Regenerar',()=>run('rebuild',{root:st.config.root}))
+  case 'server':return modal('Iniciar servidor','server','Se ejecutará el script de servidor de la carpeta elegida. Continúa solo si conoces su procedencia.','Iniciar servidor',()=>run('server',context()));
+  case 'rebuild':return modal('Regenerar manifiesto','list','Solo para quien desarrolla el pack. Reemplaza el manifiesto local con todos los JAR de esta instancia y consulta sus hashes SHA-1 en Modrinth.','Regenerar',()=>run('rebuild',context()))
  }
 }
 document.addEventListener('click',e=>{
@@ -259,8 +360,24 @@ document.addEventListener('click',e=>{
 });
 dlg.addEventListener('click',e=>{if(e.target===dlg && (e.clientX<dlg.getBoundingClientRect().left||e.clientX>dlg.getBoundingClientRect().right||e.clientY<dlg.getBoundingClientRect().top||e.clientY>dlg.getBoundingClientRect().bottom))dlg.close()});
 dlg.addEventListener('close',()=>{if(!dlg.open){$('dialogBody').replaceChildren();dialogAction=null}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu();if(!dlg.open&&e.ctrlKey&&e.key===',')nav('settings')});
-$('search').oninput=$('filter').onchange=drawMods;
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')closeMenu();
+ if(e.key==='F5'||(e.ctrlKey&&e.key.toLowerCase()==='r'))e.preventDefault();
+ if(dlg.open||$('choices').open||busy||!st)return;
+ const k=e.key.toLowerCase();
+ if(e.ctrlKey&&k===','){e.preventDefault();nav('settings')}
+ if(e.ctrlKey&&k==='s'&&page==='settings'){e.preventDefault();act('save')}
+ if(e.ctrlKey&&k==='f'){
+  e.preventDefault();
+  if(page==='activity'){ $('logSearch').focus();$('logSearch').select();return }
+  guardChanges(()=>{nav('mods');$('search').focus();$('search').select()})
+ }
+ if(k==='f5'&&page!=='settings'){e.preventDefault();if(page==='storage')measure();else if(backupView)backups();else run('check')}
+});
+$('logSearch').oninput=$('logFilter').onchange=drawLogs;
+let searchFrame;
+$('search').oninput=()=>{cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(()=>{if(page==='mods'&&!backupView)drawMods()})};
+$('filter').onchange=$('sortMods').onchange=drawMods;
 $('kind').onchange=()=>{$('exe').value='';$('iid').value='';$('args').value='';kindHelp()};
 $('instance').onchange=()=>{
  const p=$('instance').value;
@@ -272,10 +389,10 @@ $('instance').onchange=()=>{
  }
 };
 $('root').oninput=()=>{$('instance').value='';$('iid').value=''};
-$('settings').oninput=()=>$('command').hidden=true;
+$('settings').oninput=$('settings').onchange=markForm;
 $('min').onclick=()=>win.minimize();
 $('max').onclick=()=>win.toggleMaximize();
-$('close').onclick=()=>win.close();
+$('close').onclick=()=>guardChanges(()=>win.close());
 let resizeTimer;
 window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(async()=>{const m=await win.isMaximized();$('max').innerHTML=icon(m?'restore':'max');$('max').title=m?'Restaurar':'Maximizar'},160)});
 (async()=>{
@@ -288,7 +405,7 @@ window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setT
 
 })().catch(e=>toast(String(e),true));
 
-let disk;
+let disk,pendingMeasure=false;
 function bytes(n){
  const unit=Math.min(4,Math.max(0,Math.floor(Math.log2(n||1)/10)));
  return (n/1024**unit).toLocaleString('es-ES',{maximumFractionDigits:2})+' '+['B','KiB','MiB','GiB','TiB'][unit]
@@ -318,12 +435,18 @@ function reviewMods({id,files}){
  try{choices(files,false,items=>answer(items===null?null:items.map(m=>m.file)))}catch(e){answer(null)}
 }
 async function measure(items){
- if(busy){if(page==='storage')txt('usageSize','Vuelve a medir al terminar');return}
- $('inspectFiles').disabled=true;txt('usagePath',st.instanceDir);$('usagePath').title=st.instanceDir;
+ if(busy){if(page==='storage'){txt('usageSize','Esperando…');pendingMeasure=true}return}
+ $('largest').hidden=true;$('freeSpace').hidden=true;$('inspectFiles').disabled=true;txt('usagePath',st.instanceDir);$('usagePath').title=st.instanceDir;
  txt('usageSize','Calculando…');txt('usageCount','');txt('disposable','Buscando archivos…');$('usageGroups').replaceChildren();$('usageBar').replaceChildren();
- disk=await run(items?'clean':'storage',{root:st.config.root,items:items||[]});
+ disk=await run(items?'clean':'storage',{...context(),items:items||[]});
  if(!disk){txt('usageSize','Sin datos');txt('disposable','No se pudo medir la carpeta');return}
  txt('usageSize',bytes(disk.total));txt('usageCount',disk.files.toLocaleString('es-ES')+' archivos'+(disk.omitted?' · '+disk.omitted+' sin leer':''));
+ if(disk.free!=null){txt('freeSpace',bytes(disk.free)+' libres');$('freeSpace').hidden=false}
+ $('largestList').replaceChildren();
+ for(const [size,path] of disk.largest||[]){
+  const row=el('div','stat');row.append(el('span','',path),el('b','',bytes(size)));$('largestList').append(row)
+ }
+ $('largest').hidden=!disk.largest?.length;
  const colors=['#a287ff','#60d9b8','#7cb7ff','#f5b779','#ec85a3','#77d2ea','#dfb1fa','#cfd66d','#9296c1','#a8b7c4'];
  Object.entries(disk.groups).sort((a,b)=>b[1]-a[1]).forEach(([name,size],i)=>{
   const dot=el('i'),piece=el('div'),row=el('div','usageRow');
@@ -335,7 +458,7 @@ async function measure(items){
  $('inspectFiles').disabled=!disk.items.length;
  if(items){const msg=bytes(disk.removed)+' eliminados · '+disk.skipped+' omitidos';log(msg,'ok');toast(msg)}
 }
-function reviewClean(){if(disk?.items.length)choices(disk.items,true,items=>{if(items?.length)measure(items)})}
+function reviewClean(){if(disk?.items.length)choices(disk.items,true,items=>{if(items?.length&&disk.root===st.instanceDir)measure(items)})}
 
 function updateButton(state,label){
  const top=$('topUpdate');
@@ -355,18 +478,28 @@ async function checkLauncher(manual){
   if(!ready)return;
   updateButton('ready','Actualizar y reiniciar ahora');
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  await new Promise(resolve=>{
-   const timer=setTimeout(resolve,6000);
-   top.onclick=()=>{clearTimeout(timer);resolve()}
-  });
+  const restart=$('restartNow');
+  let seconds=6;
+  restart.hidden=false;
   for(;;){
-   const editing=page==='settings'&&savedForm!==null&&JSON.stringify(readConfig())!==savedForm;
-   if(editing||busy||dlg.open){
-    const reason=editing?'Guarda tus cambios para reiniciar el launcher.':'Reinicio pendiente hasta terminar la operación.';
-    txt('appUpdate',reason);top.onclick=()=>toast(reason);
+   const editing=editingSettings();
+   const blocked=editing||busy||dlg.open||$('choices').open;
+   const reason=editing?'Guarda los ajustes para reiniciar.':'El reinicio espera a que termines.';
+   if(blocked){
+    restart.textContent='En espera';restart.title=reason;
+    txt('appUpdate',reason);top.onclick=restart.onclick=()=>toast(reason);
     await wait(600);continue
    }
-   busy=true;updateButton('checking','Reiniciando el launcher…');
+   if(seconds>0){
+    restart.textContent='Reiniciar · '+seconds+' s';restart.title='Instalar la actualización ahora';
+    txt('appUpdate',message);
+    await new Promise(resolve=>{
+     const timer=setTimeout(()=>{seconds--;resolve()},1000);
+     top.onclick=restart.onclick=()=>{clearTimeout(timer);seconds=0;resolve()}
+    });
+    continue
+   }
+   restart.hidden=true;busy=true;updateButton('checking','Reiniciando el launcher…');
    try{
     txt('appUpdate','Reiniciando el launcher…');
     if(await window.__TAURI__.core.invoke('restart_updated'))return
@@ -378,7 +511,7 @@ async function checkLauncher(manual){
   log('Actualización del launcher · '+String(e),'warn');
   if(manual)toast(String(e),true)
  }finally{
-  btn.disabled=false;updateButton('idle','Buscar actualizaciones del launcher');
+  $('restartNow').hidden=true;btn.disabled=false;updateButton('idle','Buscar actualizaciones del launcher');
   top.onclick=()=>checkLauncher(true)
  }
 }

@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod backups;
 mod launch;
 mod storage;
 mod update;
@@ -77,7 +78,9 @@ impl Default for Config {
 // 2.1.0 wrote autoCheck=false even when the user never touched the switch.
 // A distinct key lets existing installations adopt the new default once.
 fn check_pack(action: &str, cfg: &Config) -> bool {
-    action == "check" || (cfg.verify_pack_on_start && matches!(action, "status" | "login"))
+    action == "check"
+        || (cfg.verify_pack_on_start
+            && matches!(action, "status" | "login" | "restore_mod" | "remove_mod"))
 }
 
 #[cfg(test)]
@@ -159,7 +162,7 @@ fn execute(
     let mut instance = pack::instance(&root);
     if matches!(a, "sync" | "play" | "rebuild" | "server") {
         ensure!(
-            payload["root"] == cfg.root,
+            payload["root"] == cfg.root && payload["instance"] == json!(instance),
             "Cambió la carpeta de la instancia. Verifica los datos antes de continuar."
         );
     }
@@ -210,7 +213,8 @@ fn execute(
                 "Instancia LEVEL-UP-RPG creada. Sincronízala para instalar el pack.",
             );
         }
-        "storage" | "clean" | "open_mods" | "remove_mod" => {
+        "storage" | "clean" | "open_mods" | "remove_mod" | "backups" | "restore_mod"
+        | "open_backups" => {
             ensure!(
                 payload["root"] == cfg.root,
                 "La instancia cambió. Actualiza los datos."
@@ -231,11 +235,45 @@ fn execute(
                 open(mods.as_os_str())?;
                 return Ok(Value::Null);
             }
-            if a == "remove_mod" {
-                ensure!(payload["instance"] == json!(instance), "La instancia cambió.");
-                pack::remove_mod(&instance, payload["file"].as_str().unwrap_or_default(), &log)?;
+            if matches!(a, "backups" | "open_backups" | "restore_mod" | "clean") {
+                ensure!(
+                    payload["instance"] == json!(instance),
+                    "La instancia cambió. Vuelve a abrir esta sección."
+                );
+            }
+            if a == "backups" {
+                return backups::list(&instance);
+            }
+            if a == "open_backups" {
+                let folder = pack::safe_path(&instance, Path::new(".levelup-respaldo"))?;
+                ensure!(folder.is_dir(), "Aún no hay respaldos en esta instancia.");
+                open(folder.as_os_str())?;
+                return Ok(Value::Null);
+            }
+            if a == "restore_mod" {
+                backups::restore(&instance, &payload["entry"])?;
+                log(
+                    "ok",
+                    &format!(
+                        "Mod restaurado · {}",
+                        payload["entry"]["file"].as_str().unwrap_or_default()
+                    ),
+                );
+            } else if a == "remove_mod" {
+                ensure!(
+                    payload["instance"] == json!(instance),
+                    "La instancia cambió."
+                );
+                pack::remove_mod(
+                    &instance,
+                    payload["file"].as_str().unwrap_or_default(),
+                    &log,
+                )?;
             } else {
-                return storage::inspect(&instance, if a == "clean" { Some(&payload) } else { None });
+                return storage::inspect(
+                    &instance,
+                    if a == "clean" { Some(&payload) } else { None },
+                );
             }
         }
         "open" => {

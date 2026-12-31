@@ -17,9 +17,25 @@ La descarga del launcher es pública. El acceso al modpack requiere invitación.
 
 Abre la carpeta desde **Mods**. Al sincronizar, puedes conservar archivos adicionales o diferentes. Quedan seleccionados por defecto. Si eliges sustituirlos o retirarlos, se guardan en `.levelup-respaldo` dentro de la instancia. Evita mantener dos versiones del mismo mod.
 
-Cada mod instalado tiene una papelera en **Mods**. Tras confirmar, el archivo pasa a `.levelup-respaldo` y en **Actividad** aparece la ruta. Para recuperarlo, cierra Minecraft y devuelve el JAR a `mods`. Si pertenece al pack, una sincronización podrá instalarlo de nuevo.
+Cada mod instalado tiene una papelera en **Mods**. Tras confirmar, el archivo pasa a `.levelup-respaldo` y en **Actividad** aparece la ruta. Para recuperarlo, cierra Minecraft y abre **Mods → Respaldos**. Elige la copia por fecha y pulsa **Restaurar**. Esta acción mueve el JAR a la carpeta de mods y nunca sobrescribe otro archivo. Si el nombre está ocupado, retira primero el instalado para guardarlo como un respaldo nuevo. Si pertenece al pack, una sincronización podrá instalarlo de nuevo.
 
-**Almacenamiento** muestra el espacio por categoría. Puedes revisar y borrar registros comprimidos e informes de fallos de más de siete días.
+**Almacenamiento** muestra el espacio por categoría, el espacio libre de la unidad y los cinco archivos más grandes. Puedes revisar y borrar registros comprimidos e informes de fallos de más de siete días.
+
+## Novedades de 2.2.0
+
+- **Mods** muestra primero las diferencias y los archivos ausentes. Filtra por estado u ordena por nombre y tamaño. El total de espacio del filtro solo incluye archivos locales.
+- **Verificar** compara también el contenido de los JAR cuando sus tamaños coinciden. Después de sincronizar, se reutiliza la lista del pack si el commit y el manifiesto local siguen intactos. Los archivos instalados se vuelven a comprobar.
+- **Sincronizar** comprueba el espacio disponible antes de extraer el ZIP. La preparación reutiliza los JAR extraídos para evitar duplicarlos.
+- **Jugar** reconoce más carpetas portátiles, incluidas instalaciones en `bin` y versiones numeradas de SKlauncher en su carpeta.
+- **Actividad** permite buscar mensajes, ver avisos y errores, y copiar solo los resultados filtrados.
+- **Ajustes** avisa si hay cambios pendientes al cambiar de sección. Los diálogos y los cambios sin guardar pausan el reinicio automático.
+
+| Atajo | Función |
+| --- | --- |
+| Ctrl + F | Buscar en Mods o en Actividad |
+| Ctrl + , | Abrir Ajustes |
+| Ctrl + S | Guardar en Ajustes |
+| F5 | Verificar el pack, volver a medir Almacenamiento o recargar Respaldos según la vista |
 
 ## Actualizaciones
 
@@ -41,6 +57,10 @@ Usa Rust estable x86_64-pc-windows-msvc, Visual C++ Build Tools con el SDK de Wi
 El test opcional `open_github_in_windows` abre la página de creación de tokens en el navegador del sistema y queda fuera de la ejecución automática. Las pruebas normales trabajan con datos de ejemplo.
 
 
+### Prueba opcional de interfaz
+
+Con Node.js, `playwright-core` y Chrome instalado, configura `CHROME_PATH` con la ruta del ejecutable y ejecuta `node tests/ui.cjs` desde este directorio. Usa datos simulados en un perfil temporal. No necesita tokens, juegos ni launchers externos. Las pruebas de Rust usan `cargo test --release --locked`.
+
 ## Cómo editar la app
 
 1. Extrae el ZIP y abre la carpeta que contiene Cargo.toml en tu editor.
@@ -51,7 +71,7 @@ El test opcional `open_github_in_windows` abre la página de creación de tokens
 Puedes editar, compilar y probar la interfaz sin una cuenta de GitHub. La sincronización del pack privado requiere acceso individual al repositorio. Usa una instancia de prueba para evitar cambios en tu juego habitual. No compartas LevelUp.data, archivos de sesión ni tokens.
 
 
-## Versión 2.1
+## Componentes y variantes
 
 - `src/storage.rs` calcula los tamaños sin seguir enlaces. Limita la limpieza manual a registros antiguos revisados y vuelve a comprobar su tamaño y fecha.
 - `src/update.rs` consulta la última versión pública en GitHub Releases, verifica el manifiesto ECDSA P-256 con `src/public.key` y comprueba el SHA-256 del EXE antes de reemplazarlo.
@@ -64,7 +84,7 @@ Los cambios en `main` están disponibles para quienes descargan o clonan el cód
 
 1. Revisa los cambios y las pruebas. Actualiza la versión de Cargo.toml, Cargo.lock, tauri.conf.json y los textos de la interfaz. Usa tres números, por ejemplo `2.1.1`.
 2. Compila desde el commit que vas a etiquetar. Ejecuta las pruebas y comprueba el EXE en una carpeta limpia. Renombra el binario a `LEVEL-UP-RPG.exe`.
-3. En el equipo de firma, usa PowerShell 7 y el script de abajo. Copia el script revisado a la carpeta privada de firma, fuera del repositorio, junto a `firma.dpapi`. La clave está vinculada al usuario de Windows que la creó. Comprueba que el número del EXE coincide.
+3. En el equipo de firma, usa PowerShell 7 y el script de firma. Copia el script revisado a la carpeta privada de firma, fuera del repositorio, junto a `firma.dpapi`. La clave está vinculada al usuario de Windows que la creó. Comprueba que el número del EXE coincide.
 4. Crea un borrador de Release con la etiqueta correspondiente, por ejemplo `v2.1.1`, sobre el commit compilado. Adjunta **LEVEL-UP-RPG.exe** y **update.json**. Verifica los dos adjuntos antes de publicar como última versión estable.
 5. Comprueba desde una instalación anterior que se ofrece la actualización y que arranca la versión nueva. Para corregir un lanzamiento, publica una versión superior.
 

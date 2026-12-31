@@ -20,12 +20,13 @@
  </nav>
  <div class="gap" data-tauri-drag-region></div>
  <nav><button data-go="settings"><i data-i="settings"></i>Ajustes</button></nav>
- <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.1.2</small></div></div>
+ <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.2.0</small></div></div>
 </aside>
 <div id="main">
  <header data-tauri-drag-region>
   <h1 id="pageName" data-tauri-drag-region>Inicio</h1>
   <div class="spacer" data-tauri-drag-region></div>
+  <button id="restartNow" hidden></button>
   <button id="topUpdate" title="Buscar actualizaciones del launcher" aria-label="Buscar actualizaciones del launcher"><i data-i="download"></i></button>
   <button id="account" class="button" data-act="account"><i data-i="github"></i><span id="user">Conectar GitHub</span></button>
   <div class="window">
@@ -48,7 +49,7 @@
      </div>
     </div>
    </div>
-   <div class="heading"><h2>Tu instancia</h2><div class="actions">
+   <div class="heading"><h2>Tu instancia <span id="checkedAt"></span></h2><div class="actions">
     <button class="button" data-act="check"><i data-i="refresh"></i>Verificar</button>
     <button class="button tint" data-act="sync"><i data-i="download"></i>Sincronizar</button>
    </div></div>
@@ -74,15 +75,23 @@
   </section>
 
   <section id="mods" hidden>
-   <div class="heading first"><h2 id="modHeading">Archivos del pack</h2><div class="actions"><button class="button" data-act="open_mods"><i data-i="folder"></i>Abrir carpeta de mods</button>
+   <div class="heading first"><h2 id="modHeading">Archivos del pack</h2><div class="actions"><button class="button" data-act="backups"><i data-i="history"></i>Respaldos</button><button class="button" data-act="open_mods" title="Abrir carpeta de mods" aria-label="Abrir carpeta de mods"><i data-i="folder"></i>Carpeta</button>
     <button class="button" data-act="check"><i data-i="refresh"></i>Verificar</button>
     <button class="button tint" data-act="sync"><i data-i="download"></i>Sincronizar</button>
    </div></div>
-   <div class="panel filters"><label class="search"><i data-i="search"></i><input type="search" placeholder="Buscar un mod" id="search" autocomplete="off" aria-label="Buscar un mod"></label>
-    <select id="filter" aria-label="Filtrar por estado"><option value="all">Todos</option><option value="extra">Adicionales</option><option value="bad">Por revisar</option><option value="ok">Instalados</option><option value="client">Solo cliente</option></select>
+   <div id="modChips" role="group" aria-label="Resumen y filtros de mods"></div>
+   <div class="panel filters"><label class="search"><i data-i="search"></i><input type="search" placeholder="Buscar un mod   ·   Ctrl + F" id="search" autocomplete="off" aria-label="Buscar un mod"></label>
+    <select id="sortMods" aria-label="Ordenar mods"><option value="attention">Prioridad</option><option value="name">Nombre A–Z</option><option value="size">Mayor tamaño</option></select>
+    <select id="filter" aria-label="Filtrar por estado"><option value="all">Todos</option><option value="extra">Adicionales</option><option value="bad">Por revisar</option><option value="missing">Faltan</option><option value="mismatch">Diferentes</option><option value="ok">Instalados</option><option value="client">Solo cliente</option></select>
    </div>
-   <div class="countRow"><p id="modSummary"></p><button class="link" data-act="rebuild"><i data-i="list"></i>Regenerar manifiesto</button></div>
+   <div class="countRow"><p id="modSummary" aria-live="polite"></p><button class="link" data-act="rebuild"><i data-i="list"></i>Regenerar manifiesto</button></div>
    <div class="panel" id="modList"></div>
+   <div id="backupPane" hidden>
+    <div class="heading first"><button class="link" data-act="modsBack"><i data-i="back"></i>Volver a Mods</button><button class="button" data-act="open_backups" id="backupFolder"><i data-i="folder"></i>Abrir respaldos</button></div>
+    <div class="panel padded"><div class="row"><div class="tile violet"><i data-i="history"></i></div><h2>Recuperar mods</h2><span class="tag" id="backupStats"></span></div>
+    <p class="hint">Las copias más recientes aparecen primero. Para restaurar un archivo con el mismo nombre que uno instalado, quita primero el instalado. También quedará respaldado.</p></div>
+    <div class="panel" id="backupList"></div>
+   </div>
   </section>
   <section id="server" hidden>
    <div class="panel padded">
@@ -97,18 +106,20 @@
   </section>
   <section id="storage" hidden>
    <div class="heading first"><h2>Espacio de la instancia</h2><button class="button" data-act="storage"><i data-i="refresh"></i>Volver a medir</button></div>
-   <div class="panel padded"><p id="usagePath" class="ellipsis"></p><div class="metric"><strong id="usageSize">Calculando…</strong><span id="usageCount"></span></div><div id="usageBar"></div><div id="usageGroups"></div></div>
+   <div class="panel padded"><p id="usagePath" class="ellipsis"></p><div class="metric"><strong id="usageSize">Calculando…</strong><span id="usageCount"></span><span id="freeSpace" class="tag"></span></div><div id="usageBar"></div><div id="usageGroups"></div></div>
    <h2 class="sub">Limpieza</h2>
    <div class="panel padded"><div class="row"><div class="tile violet"><i data-i="trash"></i></div><h3 id="disposable">Buscando archivos…</h3><button id="inspectFiles" class="button tint" data-act="reviewClean" disabled>Revisar archivos</button></div>
    <p class="hint">Solo registros comprimidos e informes de fallos con más de 7 días. Los mundos, ajustes, mods y respaldos se conservan.</p>
    <p class="hint">El launcher retira sus temporales al terminar cada sincronización. Las descargas interrumpidas de más de 24 horas se limpian al volver a sincronizar.</p></div>
+   <details class="panel setting" id="largest"><summary>Los 5 archivos más grandes</summary><div id="largestList"></div></details>
   </section>
   <section id="activity" hidden>
    <div class="heading first"><h2>Registro de la sesión</h2><div class="actions"><button class="button" data-act="copy"><i data-i="copy"></i>Copiar</button><button class="button" data-act="clear"><i data-i="trash"></i>Limpiar</button></div></div>
+   <div class="panel filters"><label class="search"><i data-i="search"></i><input type="search" id="logSearch" aria-label="Buscar en la actividad" placeholder="Buscar en la actividad"></label><select id="logFilter" aria-label="Filtrar actividad"><option value="all">Toda la actividad</option><option value="issues">Avisos y errores</option><option value="error">Solo errores</option></select></div>
    <div class="panel" id="logs" role="log"></div>
   </section>
   <section id="settings" hidden>
-   <div class="heading first"><h2>Instancia y lanzamiento</h2><div class="actions"><button data-act="reset" class="button">Descartar</button><button data-act="save" class="button primary"><i data-i="check"></i>Guardar cambios</button></div></div>
+   <div class="heading first"><h2>Instancia y lanzamiento</h2><small id="unsaved" hidden>Sin guardar</small><div class="actions"><button data-act="reset" class="button">Descartar</button><button data-act="save" class="button primary"><i data-i="check"></i>Guardar cambios</button></div></div>
    <div class="panel settings">
     <div class="setting"><label for="instance">Instancia de Minecraft</label><div class="formrow"><select id="instance"></select><button class="button" data-act="create"><i data-i="plus"></i>Crear instancia</button></div>
      <div class="formrow"><input type="text" id="root" placeholder="Carpeta de juego o repositorio local" aria-label="Carpeta de juego"><button class="button" data-act="pickFolder"><i data-i="folder"></i>Elegir carpeta</button></div></div>
@@ -128,7 +139,7 @@
      <label class="setting toggle"><div><b>Cerrar al jugar</b><p>Libera memoria al abrir el launcher de Minecraft.</p></div><input id="exitGame" type="checkbox"></label>
      <label class="setting toggle"><div><b>Verificar el modpack al iniciar</b><p>Consulta el repositorio al abrir o conectar GitHub. Sin acceso, revisa los archivos locales.</p></div><input id="autoCheck" type="checkbox"></label>
    </div>
-   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. Se reinicia al terminar las tareas y limpia la versión anterior.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.1.2</span><button data-act="save" class="button primary">Guardar cambios</button></div>
+   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. Se reinicia al terminar las tareas y limpia la versión anterior.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.2.0</span><button data-act="save" class="button primary">Guardar cambios</button></div>
   </section>
  </main>
 </div>

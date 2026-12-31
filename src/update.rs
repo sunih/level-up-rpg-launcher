@@ -19,7 +19,10 @@ struct Manifest {
     signature: String,
 }
 fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|x|format!("{x:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
 }
 fn check_signature(m: &Manifest) -> Result<Version> {
     let v = Version::parse(&m.version)?;
@@ -81,7 +84,6 @@ fn validate(m: &Manifest, exe: &[u8]) -> Result<()> {
     Ok(())
 }
 fn fetch(url: String, limit: u64, seconds: u64) -> Result<Vec<u8>> {
-    let mut bytes = vec![];
     let response = reqwest::blocking::Client::builder()
         .https_only(true)
         .user_agent("LevelUp-Launcher")
@@ -97,6 +99,12 @@ fn fetch(url: String, limit: u64, seconds: u64) -> Result<Vec<u8>> {
         "GitHub no está disponible ({}).",
         response.status().as_u16()
     );
+    ensure!(
+        response.content_length().is_none_or(|len| len <= limit),
+        "Descarga demasiado grande."
+    );
+    // The limit comes from the signed manifest or the 4 KiB metadata ceiling.
+    let mut bytes = Vec::with_capacity((limit + 1) as usize);
     response.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= limit, "Descarga demasiado grande.");
     Ok(bytes)
@@ -107,17 +115,35 @@ fn root(data: &Path) -> Result<PathBuf> {
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
-fn pending(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
+fn signed_manifest(dir: &Path) -> Result<Manifest> {
     let info = pack::safe_path(dir, Path::new("update.json"))?;
     ensure!(
         info.metadata()?.len() <= 4096,
         "Metadatos demasiado grandes."
     );
     let m: Manifest = serde_json::from_slice(&fs::read(info)?)?;
+    check_signature(&m)?;
+    Ok(m)
+}
+
+fn allow_release(dir: &Path, sha: &str) -> Result<()> {
+    let marker = pack::safe_path(dir, Path::new("fallida"))?;
+    if marker.try_exists()? && marker.metadata()?.len() == 64 {
+        ensure!(
+            !fs::read(marker)?.eq_ignore_ascii_case(sha.as_bytes()),
+            "Se conserva la versión anterior. Se esperará a una publicación nueva."
+        );
+    }
+    Ok(())
+}
+
+fn pending(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
+    let m = signed_manifest(dir)?;
     ensure!(
-        check_signature(&m)? > Version::parse(CURRENT)?,
+        Version::parse(&m.version)? > Version::parse(CURRENT)?,
         "Versión no aplicable."
     );
+    allow_release(dir, &m.sha256)?;
     let file = pack::safe_path(dir, Path::new("siguiente.bin"))?;
     ensure!(file.metadata()?.len() == m.size, "Descarga incompleta.");
     let bytes = fs::read(file)?;
@@ -126,8 +152,25 @@ fn pending(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
 }
 fn poll(data: &Path) -> Result<(String, bool)> {
     let dir = root(data)?;
+    // Never stage a second update while the previous helper is retiring its own files.
+    for _ in 0..30 {
+        if !dir.join("inicio.ok").exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    ensure!(
+        !dir.join("inicio.ok").exists(),
+        "La instalación anterior se está completando."
+    );
     if let Ok((m, _)) = pending(&dir) {
-        return Ok((format!("Versión {} lista. El launcher se reiniciará automáticamente.", m.version), true));
+        return Ok((
+            format!(
+                "Versión {} lista. El launcher se reiniciará automáticamente.",
+                m.version
+            ),
+            true,
+        ));
     }
     let bytes = fetch(format!("{RELEASES}/latest/download/update.json"), 4096, 12)?;
     let m: Manifest = serde_json::from_slice(&bytes)?;
@@ -135,9 +178,7 @@ fn poll(data: &Path) -> Result<(String, bool)> {
     if version <= Version::parse(CURRENT)? {
         return Ok((format!("Versión {CURRENT} al día."), false));
     }
-    if fs::read_to_string(dir.join("fallida")).ok().as_deref() == Some(&m.sha256) {
-        bail!("Se restauró la versión anterior. Se esperará a una publicación nueva.")
-    }
+    allow_release(&dir, &m.sha256)?;
     let exe = fetch(
         format!("{RELEASES}/download/v{version}/LEVEL-UP-RPG.exe"),
         m.size,
@@ -145,8 +186,14 @@ fn poll(data: &Path) -> Result<(String, bool)> {
     )?;
     validate(&m, &exe)?;
     write_atomic(&dir.join("siguiente.bin"), &exe)?;
-    write_atomic(&dir.join("update.json"), &bytes)?;
-    Ok((format!("Versión {version} verificada. El launcher se reiniciará automáticamente."), true))
+    if let Err(error) = write_atomic(&dir.join("update.json"), &bytes) {
+        discard(&dir, &["siguiente.bin"]);
+        return Err(error);
+    }
+    Ok((
+        format!("Versión {version} verificada. El launcher se reiniciará automáticamente."),
+        true,
+    ))
 }
 #[tauri::command]
 pub async fn check_launcher(app: tauri::AppHandle) -> Result<(String, bool), String> {
@@ -159,43 +206,102 @@ pub async fn check_launcher(app: tauri::AppHandle) -> Result<(String, bool), Str
     RUNNING.store(false, Ordering::Release);
     result.map_err(|_| "Comprobación interrumpida.".to_string())?
 }
+// Preserve recovery data until this exact signed release has displayed its UI.
+// Handles a late startup or an interruption between swapping the EXE and inicio.ok.
+fn installed_release(dir: &Path, exe: &Path) -> bool {
+    let Ok(m) = signed_manifest(dir) else {
+        return false;
+    };
+    m.version == CURRENT
+        && exe.metadata().is_ok_and(|meta| meta.len() == m.size)
+        && fs::read(exe).is_ok_and(|bytes| validate(&m, &bytes).is_ok())
+}
+
+fn finish_install(dir: &Path) {
+    // Remove the acknowledgement last, since poll waits for it.
+    discard(
+        dir,
+        &[
+            "anterior.bin",
+            "siguiente.bin",
+            "update.json",
+            "fallida",
+            "inicio.ok",
+        ],
+    );
+}
+
 #[tauri::command]
 pub fn ui_ready(app: tauri::AppHandle) {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--actualizado")) {
-        if let Ok(dir) = root(&app.state::<AppState>().data) {
-            if write_atomic(&dir.join("inicio.ok"), CURRENT.as_bytes()).is_ok() {
-                // Windows locks the running helper until it observes inicio.ok and exits.
-                thread::spawn(move || {
-                    for _ in 0..60 {
-                        thread::sleep(Duration::from_millis(200));
-                        if !dir.join("inicio.ok").exists() {
-                            discard(&dir, &["auxiliar.exe"]);
-                            if !dir.join("auxiliar.exe").exists() {
-                                break;
-                            }
-                        }
-                    }
-                });
+    let Ok(dir) = root(&app.state::<AppState>().data) else {
+        return;
+    };
+    let updated =
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--actualizado"));
+    if !updated {
+        if dir.join("anterior.bin").exists()
+            && std::env::current_exe().is_ok_and(|exe| installed_release(&dir, &exe))
+        {
+            finish_install(&dir);
+        }
+        return;
+    }
+    if write_atomic(&dir.join("inicio.ok"), CURRENT.as_bytes()).is_err() {
+        return;
+    }
+    thread::spawn(move || {
+        // Windows locks the running helper. Once it exits, remove the helper
+        // and finish cleanup ourselves if its 60 s acknowledgement timer expired.
+        for _ in 0..60 {
+            thread::sleep(Duration::from_millis(200));
+            discard(&dir, &["auxiliar.exe"]);
+            if !dir.join("auxiliar.exe").exists() {
+                if dir.join("inicio.ok").exists()
+                    && std::env::current_exe().is_ok_and(|exe| installed_release(&dir, &exe))
+                {
+                    finish_install(&dir);
+                }
+                break;
             }
         }
-    }
+    });
 }
 fn discard(dir: &Path, files: &[&str]) {
     for f in files {
         let _ = fs::remove_file(dir.join(f));
     }
 }
+fn clean_rollback_copy(dir: &Path, exe: &Path) -> Result<()> {
+    // After interruption, the restored executable and backup may be identical.
+    // Keep any backup with different contents for manual recovery.
+    let previous = pack::safe_path(dir, Path::new("anterior.bin"))?;
+    if previous.try_exists()?
+        && previous.metadata()?.len() <= LIMIT
+        && exe.metadata()?.len() == previous.metadata()?.len()
+        && fs::read(exe)? == fs::read(&previous)?
+    {
+        discard(dir, &["anterior.bin"]);
+    }
+    Ok(())
+}
+
 pub fn prepare(data: &Path, exe: &Path) -> Result<bool> {
     let dir = root(data)?;
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--actualizado")) {
         return Ok(false);
     }
     discard(&dir, &["auxiliar.exe", "inicio.ok"]);
+    if dir.join("fallida").exists() {
+        let _ = clean_rollback_copy(&dir, exe);
+    }
     if !dir.join("update.json").exists() {
         discard(&dir, &["siguiente.bin"]);
         return Ok(false);
     }
     if pending(&dir).is_err() {
+        if dir.join("anterior.bin").exists() && installed_release(&dir, exe) {
+            return Ok(false);
+        }
         discard(&dir, &["siguiente.bin", "update.json"]);
         return Ok(false);
     }
@@ -275,6 +381,9 @@ pub fn install() -> Result<()> {
     );
     let previous = dir.join("anterior.bin");
     write_atomic(&previous, &old)?;
+    // Arm the failure marker before replacement. Even an interrupted rollback
+    // cannot relaunch the same failing binary on the next startup.
+    write_atomic(&dir.join("fallida"), m.sha256.as_bytes())?;
     discard(dir, &["inicio.ok"]);
     let mut swapped = false;
     for _ in 0..40 {
@@ -286,7 +395,6 @@ pub fn install() -> Result<()> {
     }
     drop(lock);
     if !swapped {
-        write_atomic(&dir.join("fallida"), m.sha256.as_bytes())?;
         discard(dir, &["anterior.bin", "siguiente.bin", "update.json"]);
         Command::new(&target).current_dir(base).spawn()?;
         bail!("Windows bloqueó el reemplazo. Se usa la versión anterior.")
@@ -299,23 +407,16 @@ pub fn install() -> Result<()> {
     let started = Instant::now();
     while let Some(proc) = child.as_mut() {
         if fs::read_to_string(dir.join("inicio.ok")).ok().as_deref() == Some(&m.version) {
-            discard(
-                dir,
-                &[
-                    "anterior.bin",
-                    "siguiente.bin",
-                    "update.json",
-                    "inicio.ok",
-                    "fallida",
-                ],
-            );
+            finish_install(dir);
             return Ok(());
         }
         if proc.try_wait()?.is_some() {
             break;
         }
         if started.elapsed() > Duration::from_secs(60) {
-            bail!("No se pudo confirmar el inicio. Se conserva el respaldo anterior.bin en LevelUp.data/actualizacion.")
+            // The new process is still alive. Keep its recovery files and let
+            // ui_ready finish later without a modal dialog locking the helper.
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
@@ -324,7 +425,6 @@ pub fn install() -> Result<()> {
         "El archivo cambió, se conserva el respaldo."
     );
     write_atomic(&target, &old)?;
-    write_atomic(&dir.join("fallida"), m.sha256.as_bytes())?;
     discard(
         dir,
         &["anterior.bin", "siguiente.bin", "update.json", "inicio.ok"],
@@ -344,6 +444,54 @@ mod tests {
         assert!(check_signature(&m).is_err());
         assert!(validate(&m, b"MZx").is_err());
     }
+    #[test]
+    fn interrupted_rollback_blocks_only_the_failed_release() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = root(d.path()).unwrap();
+        let failed = digest(b"failed");
+        assert!(allow_release(&dir, &failed).is_ok());
+        fs::write(dir.join("fallida"), failed.as_bytes()).unwrap();
+        assert!(allow_release(&dir, &failed.to_ascii_uppercase()).is_err());
+        assert!(allow_release(&dir, &digest(b"fixed")).is_ok());
+    }
+
+    #[test]
+    fn cleanup_only_after_confirmation_and_only_for_update_files() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = root(d.path()).unwrap();
+        for file in [
+            "anterior.bin",
+            "siguiente.bin",
+            "update.json",
+            "inicio.ok",
+            "fallida",
+            "other.bin",
+        ] {
+            fs::write(dir.join(file), b"sample").unwrap();
+        }
+        assert!(!installed_release(&dir, &dir.join("other.bin")));
+        assert!(dir.join("anterior.bin").exists());
+        finish_install(&dir);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(fs::read(dir.join("other.bin")).unwrap(), b"sample");
+    }
+
+    #[test]
+    fn cleanup_preserves_distinct_recovery_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = root(d.path()).unwrap();
+        let exe = d.path().join("test.exe");
+        let old = dir.join("anterior.bin");
+        fs::write(&exe, b"exe1").unwrap();
+        fs::write(&old, b"exe2").unwrap();
+        clean_rollback_copy(&dir, &exe).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"exe2");
+        fs::write(&old, b"exe1").unwrap();
+        clean_rollback_copy(&dir, &exe).unwrap();
+        assert!(!old.exists());
+        assert_eq!(fs::read(&exe).unwrap(), b"exe1");
+    }
+
     #[test]
     fn corrupted_download_keeps_current_exe() {
         let d = tempfile::tempdir().unwrap();
