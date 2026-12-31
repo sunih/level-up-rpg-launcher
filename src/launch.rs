@@ -36,6 +36,7 @@ struct Instance {
 
 #[derive(Serialize)]
 struct Plan {
+    kind: String,
     program: PathBuf,
     args: Vec<String>,
     name: String,
@@ -399,6 +400,82 @@ fn path_key(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+// SKlauncher 4 keeps its library separate from the 3.x data directory.
+// Only offer folders that look like actual game directories, without opening account files.
+fn sk_instances(
+    base: &Path,
+    config: &Config,
+    locations: &[PathBuf],
+    seen: &mut HashSet<String>,
+    instances: &mut Vec<Instance>,
+) {
+    let mut libraries = Vec::new();
+    for dir in locations {
+        for rel in [".sklauncher", "SKlauncher"] {
+            push_unique(&mut libraries, dir.join(rel).join("instances"));
+        }
+    }
+    if config.kind == "sk" && !config.root.is_empty() {
+        let selected = base.join(&config.root);
+        if let Some(parent) = selected.ancestors().take(3).find(|p| {
+            p.file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("instances"))
+        }) {
+            if on_drive(base, parent) && !parent.components().any(|c| c == Component::ParentDir) {
+                push_unique(&mut libraries, parent.to_owned());
+            }
+        }
+    }
+    for dir in libraries {
+        if !dir.is_dir() || crate::pack::ordinary(&dir).is_err() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.take(512).flatten() {
+            let folder = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_dir())
+                || crate::pack::ordinary(&folder).is_err()
+                || folder.join("instance.cfg").is_file()
+            {
+                continue;
+            }
+            let candidates = [
+                folder.join(".minecraft"),
+                folder.join("minecraft"),
+                folder.clone(),
+            ];
+            let Some(game) = candidates.into_iter().find(|p| {
+                crate::pack::ordinary(p).is_ok()
+                    && (p.join("mods").is_dir()
+                        || p.join("options.txt").is_file()
+                        || p.join("saves").is_dir())
+            }) else {
+                continue;
+            };
+            if !seen.insert(path_key(&game)) {
+                continue;
+            }
+            let selected = base.join(&config.root);
+            let game = if !config.root.is_empty() && same(&selected, &game) {
+                selected
+            } else {
+                game
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            instances.push(Instance {
+                name,
+                path: game,
+                id: String::new(),
+                kind: "sk".into(),
+                version: String::new(),
+                loader: String::new(),
+            });
+        }
+    }
+}
+
 pub fn discover(base: &Path, config: &Config) -> Value {
     let configured = base.join(config.root.trim().trim_matches('"'));
     let selected = (!config.root.is_empty()
@@ -451,7 +528,9 @@ pub fn discover(base: &Path, config: &Config) -> Value {
             }
         }
     }
-    for dir in locations(base) {
+    let places = locations(base);
+    sk_instances(base, config, &places, &mut seen, &mut instances);
+    for dir in places {
         let path = dir.join(".minecraft");
         if path.is_dir() && seen.insert(path_key(&path)) {
             let kind = launchers
@@ -544,6 +623,41 @@ fn java(base: &Path, dir: &Path) -> Result<PathBuf> {
     bail!("Para abrir un .jar necesitas Java. Coloca un Java portátil en jre\\bin junto al .jar o elige un launcher .exe.")
 }
 
+pub fn validate_sk_game(root: &Path) -> Result<()> {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    ensure!(
+        !name.eq_ignore_ascii_case("mods"),
+        "Elige la carpeta de juego que contiene mods. Has seleccionado la propia carpeta mods."
+    );
+    ensure!(
+        !name.eq_ignore_ascii_case("instances") && !name.eq_ignore_ascii_case(".sklauncher"),
+        "Elige una instancia concreta de la biblioteca de SKlauncher."
+    );
+    if !root.join("mods").is_dir() {
+        for child in [".minecraft", "minecraft"] {
+            let game = root.join(child);
+            ensure!(
+                !game.join("mods").is_dir(),
+                "Selecciona la carpeta de juego {} en Ajustes.",
+                game.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_sk_data(config: &Config) -> Result<()> {
+    if config.kind != "sk" || config.sk_data_dir.is_empty() {
+        return Ok(());
+    }
+    let dir = Path::new(&config.sk_data_dir);
+    ensure!(config.args.is_empty(), "Elige entre la carpeta de datos de SKlauncher 3.2 y los argumentos personalizados. No se pueden aplicar ambos.");
+    ensure!(dir.is_absolute() && dir.parent().is_some() && dir.is_dir() &&
+        (dir.join("sklauncher").is_dir() || dir.join("launcher_profiles.json").is_file() || dir.join("sklauncher_profiles.json").is_file()),
+        "No se reconocen datos de SKlauncher clásico. Elige la carpeta que ya usabas con --workDir o pulsa Usar predeterminada.");
+    Ok(())
+}
+
 fn command_plan(base: &Path, instance: &Path, config: &Config) -> Result<Plan> {
     ensure!(
         instance.is_absolute() && instance.is_dir(),
@@ -606,6 +720,31 @@ fn command_plan(base: &Path, instance: &Path, config: &Config) -> Result<Plan> {
         config.instance_id.trim()
     };
     let mut direct = false;
+    if app.kind == "sk" {
+        validate_sk_game(instance)?;
+        validate_sk_data(config)?;
+        let stem = app
+            .path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        ensure!(!stem.contains("setup") && !stem.contains("installer") && !stem.contains("uninstall"),
+            "Has elegido el instalador. Selecciona el ejecutable o JAR de SKlauncher que usas para jugar.");
+        let unsafe_redirect = config.args.iter().enumerate().any(|(i, arg)| {
+            let flag = arg.trim();
+            let value = if flag.eq_ignore_ascii_case("--workDir") {
+                config.args.get(i + 1).map(String::as_str)
+            } else {
+                flag.split_once('=')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("--workDir"))
+                    .map(|(_, v)| v)
+            };
+            value.is_some_and(|v| v.contains("{instance}"))
+        });
+        ensure!(!unsafe_redirect,
+            "Vincular --workDir a la instancia cambia la sesión de SKlauncher. Borra esos argumentos en Ajustes y configura la carpeta de juego en SKlauncher.");
+    }
     if !config.args.is_empty() {
         for arg in &config.args {
             ensure!(
@@ -633,10 +772,17 @@ fn command_plan(base: &Path, instance: &Path, config: &Config) -> Result<Plan> {
             derived.to_owned(),
         ]);
         direct = true;
-    } else if matches!(app.kind.as_str(), "sk" | "official") {
+    } else if app.kind == "sk" {
+        // --workDir relocates the entire 3.x launcher, including login state.
+        // 4.x manages the selected instance in its own library.
+        if config.kind == "sk" && !config.sk_data_dir.is_empty() {
+            args.extend(["--workDir".into(), config.sk_data_dir.clone()]);
+        }
+    } else if app.kind == "official" {
         args.extend(["--workDir".into(), instance.to_string_lossy().into_owned()]);
     }
     Ok(Plan {
+        kind: app.kind.clone(),
         program,
         args,
         name: app.name.clone(),
@@ -666,13 +812,23 @@ pub fn play(base: &Path, instance: &Path, config: &Config) -> Result<String> {
     let mut child = command
         .spawn()
         .with_context(|| format!("No se pudo abrir {} ({})", p.name, p.program.display()))?;
-    std::thread::sleep(std::time::Duration::from_millis(220));
+    std::thread::sleep(std::time::Duration::from_millis(if p.kind == "sk" {
+        850
+    } else {
+        220
+    }));
     if let Some(status) = child.try_wait()? {
         ensure!(
             status.success(),
             "{} se cerró con el código {status}. Comprueba su configuración y la versión de Java.",
             p.name
         );
+    }
+    if p.kind == "sk" {
+        return Ok(format!(
+            "Se solicitó abrir SKlauncher. Elige la instancia NeoForge 21.1.268 que usa {}.",
+            instance.display()
+        ));
     }
     if p.direct {
         Ok(format!("Inicio de la instancia solicitado a {}.", p.name))
@@ -880,6 +1036,71 @@ mod tests {
     }
 
     #[test]
+    fn sk_library_recognizes_game_folders_and_never_treats_library_as_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let library = base.join(".sklauncher/instances");
+        let nested = library.join("RPG con espacios").join(".minecraft");
+        let plain = library.join("Otro");
+        fs::create_dir_all(nested.join("mods")).unwrap();
+        fs::create_dir_all(plain.join("saves")).unwrap();
+        fs::create_dir_all(library.join("empty")).unwrap();
+        assert!(validate_sk_game(&nested).is_ok());
+        assert!(validate_sk_game(nested.parent().unwrap()).is_err());
+        assert!(validate_sk_game(&nested.join("mods")).is_err());
+        assert!(validate_sk_game(&library).is_err());
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        sk_instances(
+            base,
+            &Config::default(),
+            &[base.to_owned(), base.to_owned()],
+            &mut seen,
+            &mut found,
+        );
+        assert_eq!(found.len(), 2);
+        let cfg = Config {
+            kind: "sk".into(),
+            root: r".sklauncher\instances\RPG con espacios\.minecraft".into(),
+            ..Config::default()
+        };
+        let known = discover(base, &cfg);
+        assert!(known["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["path"] == json!(base.join(&cfg.root))));
+        assert!(found.iter().any(|x| x.path == nested && x.kind == "sk"));
+        assert!(found.iter().any(|x| x.path == plain));
+    }
+
+    #[test]
+    fn sk_classic_uses_explicit_existing_data_and_never_invents_an_account_directory() {
+        let (dir, mut config) = fixture("sk", "SKlauncher.exe");
+        let data = dir.path().join("Mis datos");
+        let mc = dir.path().join("Instancia");
+        fs::create_dir(&mc).unwrap();
+        config.sk_data_dir = data.to_string_lossy().into_owned();
+        assert!(plan(dir.path(), &mc, &config).is_err());
+        assert!(!data.exists());
+        fs::create_dir_all(data.join("sklauncher")).unwrap();
+        assert_eq!(
+            plan(dir.path(), &mc, &config).unwrap()["args"],
+            json!(["--workDir", data])
+        );
+        config.kind = "auto".into();
+        assert_eq!(plan(dir.path(), &mc, &config).unwrap()["args"], json!([]));
+        config.args = vec!["--workDir".into(), "{instance}".into()];
+        assert!(plan(dir.path(), &mc, &config).is_err());
+    }
+
+    #[test]
+    fn sk_installer_is_not_a_game_launcher() {
+        let (dir, config) = fixture("auto", "SKlauncher-Setup.exe");
+        assert!(plan(dir.path(), dir.path(), &config).is_err());
+    }
+
+    #[test]
     fn sklauncher_jar_and_custom_args_are_separate_arguments() {
         let (dir, mut config) = fixture("auto", "SKlauncher.jar");
         let jre = dir.path().join("jre/bin");
@@ -889,10 +1110,7 @@ mod tests {
         fs::create_dir(&mc).unwrap();
         let p = plan(dir.path(), &mc, &config).unwrap();
         assert_eq!(p["direct"], false);
-        assert_eq!(
-            p["args"],
-            json!(["-jar", config.executable, "--workDir", mc])
-        );
+        assert_eq!(p["args"], json!(["-jar", config.executable]));
         config.args = vec!["--id={id}".into(), "{instance}".into()];
         config.instance_id = "Nombre con espacios".into();
         let p = plan(dir.path(), &mc, &config).unwrap();
@@ -903,7 +1121,7 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn sk_and_official_use_the_selected_directory() {
+fn only_official_uses_game_directory_as_workdir() {
     for (kind, file) in [
         ("official", "MinecraftLauncher.exe"),
         ("sk", "SKlauncher.exe"),
@@ -919,7 +1137,12 @@ fn sk_and_official_use_the_selected_directory() {
             ..Config::default()
         };
         let p = plan(dir.path(), &mc, &cfg).unwrap();
-        assert_eq!(p["args"], json!(["--workDir", mc]));
+        assert_eq!(p["kind"], kind);
+        if kind == "sk" {
+            assert_eq!(p["args"], json!([]));
+        } else {
+            assert_eq!(p["args"], json!(["--workDir", mc]));
+        }
         assert_eq!(p["direct"], false)
     }
 }

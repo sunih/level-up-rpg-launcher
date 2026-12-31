@@ -28,7 +28,12 @@ async function main(){
      if(cmd==='restart_updated'){window.restarted=true;return true}
      if(cmd!=='request')return;
      const {action,payload}=data;window.calls.push(action);
-     if(action==='save')state.config=payload;
+     if(action==='save'){
+      state.config=payload;
+      if(payload.kind==='sk')state.plan={kind:'sk',name:'SKlauncher',direct:false};
+     }
+     if(action==='pick'&&payload.skData)return 'Datos existentes';
+     if(action==='play')return {close:false,message:'OK'};
      if(action==='storage')return {root:'test',items:[],files:7,free:123456789,total:123456,groups:{Mods:123456},largest:[[9999,'mods/demo.jar']]};
      if(action==='backups')return ['backup.jar','extra.jar'].map((file,i)=>({file,occupied:!!i,size:999,batch:'20261230-222650-659993600'}));
      if(action==='restore_mod')state.extras.push(payload.entry.file);
@@ -76,6 +81,23 @@ async function main(){
   assert.equal(await page.locator('#dialog').isVisible(),true);
   await click('#confirm');await page.waitForSelector('#home');
   assert.equal(await page.evaluate(()=>window.calls.includes('save')),true);
+  await nav('settings');
+  await page.selectOption('#kind','sk');
+  await page.waitForSelector('#skSettings');
+  await click('#skClassic summary');
+  await click('[data-act="pickSk"]');
+  assert.equal(await page.inputValue('#skData'),'Datos existentes');
+  await click('[data-act="resetSk"]');
+  assert.equal(await page.inputValue('#skData'),'');
+  await click('[data-act="save"]');
+  await nav('home');
+  await click('#play');
+  await click('#confirm');
+  assert.match(await page.textContent('#modalTitle'),/SKlauncher/);
+  assert.equal(await page.textContent('#modalText code'),'test');
+  if(process.env.UI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.UI_SCREENSHOTS,'sk.png')});
+  await click('#confirm');
+  assert.equal(await page.evaluate(()=>window.calls.includes('play')),true);
   await page.keyboard.press('Control+f');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'search');
   await nav('settings');

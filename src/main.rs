@@ -56,6 +56,7 @@ pub struct Config {
     root: String,
     kind: String,
     executable: String,
+    sk_data_dir: String,
     instance_id: String,
     args: Vec<String>,
     close_on_play: bool,
@@ -67,6 +68,7 @@ impl Default for Config {
             root: String::new(),
             kind: "auto".into(),
             executable: String::new(),
+            sk_data_dir: String::new(),
             instance_id: String::new(),
             args: vec![],
             close_on_play: true,
@@ -140,6 +142,10 @@ fn execute(
                 .set_title("Selecciona el launcher")
                 .add_filter("Launcher de Minecraft", &["exe", "jar"])
                 .pick_file()
+        } else if payload["skData"] == true {
+            picker
+                .set_title("Carpeta de datos existente de SKlauncher 3.2")
+                .pick_folder()
         } else {
             picker
                 .set_title("Elige una instancia de Minecraft o el repositorio")
@@ -160,6 +166,14 @@ fn execute(
     };
     let (mut cfg, mut known, mut root) = state.resolve(input)?;
     let mut instance = pack::instance(&root);
+    if cfg.kind == "sk"
+        && matches!(
+            a,
+            "save" | "sync" | "open_mods" | "rebuild" | "remove_mod" | "restore_mod"
+        )
+    {
+        launch::validate_sk_game(&instance)?;
+    }
     if matches!(a, "sync" | "play" | "rebuild" | "server") {
         ensure!(
             payload["root"] == cfg.root && payload["instance"] == json!(instance),
@@ -173,6 +187,9 @@ fn execute(
             )
         }
         "save" => {
+            if cfg.kind == "sk" {
+                launch::validate_sk_data(&cfg)?;
+            }
             if !cfg.executable.is_empty() {
                 let p = Path::new(&cfg.executable);
                 ensure!(

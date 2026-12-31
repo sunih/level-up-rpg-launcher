@@ -20,7 +20,7 @@
  </nav>
  <div class="gap" data-tauri-drag-region></div>
  <nav><button data-go="settings"><i data-i="settings"></i>Ajustes</button></nav>
- <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.2.0</small></div></div>
+ <div class="identity"><div class="icon round"><i data-i="drive"></i></div><div><b>Modo portátil</b><small>Versión 2.2.1</small></div></div>
 </aside>
 <div id="main">
  <header data-tauri-drag-region>
@@ -127,6 +127,15 @@
      <div class="formrow"><select id="kind"><option value="auto">Automático</option><option value="multimc">MultiMC</option><option value="ultimmc">UltimMC</option><option value="prism">Prism Launcher</option><option value="polymc">PolyMC</option><option value="sk">SKlauncher</option><option value="official">Minecraft Launcher</option><option value="custom">Personalizado</option></select>
      <input id="exe" placeholder="Detectar automáticamente" aria-label="Ruta del launcher"><button class="button" data-act="pickExe"><i data-i="folder"></i>Examinar</button></div>
      <p id="kindHelp"></p></div>
+    <div class="setting" id="skSettings" hidden>
+     <div class="row"><div class="tile teal"><i data-i="layers"></i></div><h3>SKlauncher</h3><span class="tag ok" id="skMode">Sesión habitual</span></div>
+     <p>En 4.0, abre la carpeta de tu instancia desde la biblioteca y elige aquí esa misma carpeta de juego. En 3.2, usa esa ruta como <b>Game Directory</b> del perfil. Comprueba que contiene la carpeta <b>mods</b>.</p>
+     <details id="skClassic"><summary>Carpeta de datos personalizada de SKlauncher 3.2</summary>
+      <p>Solo si tu acceso directo ya usa <code>--workDir</code>. Elige la misma carpeta de datos que usabas antes. Para 4.0 deja este campo vacío.</p>
+      <div class="formrow"><input id="skData" aria-label="Datos de SKlauncher 3.2" placeholder="Predeterminada de SKlauncher" readonly>
+      <button class="button" data-act="pickSk"><i data-i="folder"></i>Elegir</button><button class="button" data-act="resetSk">Usar predeterminada</button></div>
+     </details>
+    </div>
     <details class="setting" id="advanced"><summary>Argumentos y vista previa</summary>
      <div class="advanced"><label for="iid">ID de instancia</label><input type="text" id="iid" placeholder="Se obtiene de la carpeta si es posible">
      <label for="args">Argumentos personalizados</label><textarea id="args" rows="3" placeholder="Un argumento por línea, sin comillas"></textarea>
@@ -139,7 +148,7 @@
      <label class="setting toggle"><div><b>Cerrar al jugar</b><p>Libera memoria al abrir el launcher de Minecraft.</p></div><input id="exitGame" type="checkbox"></label>
      <label class="setting toggle"><div><b>Verificar el modpack al iniciar</b><p>Consulta el repositorio al abrir o conectar GitHub. Sin acceso, revisa los archivos locales.</p></div><input id="autoCheck" type="checkbox"></label>
    </div>
-   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. Se reinicia al terminar las tareas y limpia la versión anterior.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.2.0</span><button data-act="save" class="button primary">Guardar cambios</button></div>
+   <h2 class="sub">Actualizaciones del launcher</h2><div class="panel setting toggle"><div><b>Actualización automática</b><p id="appUpdate">Se comprueba al abrir. Se reinicia al terminar las tareas y limpia la versión anterior.</p></div><button class="button" id="checkApp"><i data-i="refresh"></i>Buscar ahora</button></div><div class="foot"><span>LEVEL UP+ RPG · v2.2.1</span><button data-act="save" class="button primary">Guardar cambios</button></div>
   </section>
  </main>
 </div>

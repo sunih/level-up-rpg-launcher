@@ -13,6 +13,17 @@ Launcher portátil de código abierto para Windows x64, desarrollado en Rust y T
 
 La descarga del launcher es pública. El acceso al modpack requiere invitación. La descarga no incluye Minecraft, Java ni los mods.
 
+## SKlauncher desde 2.2.1
+
+**Jugar** abre el programa habitual sin enviar la carpeta de mods como `--workDir`. Así SKlauncher usa sus propios datos y gestiona el acceso a la cuenta. No se copian credenciales ni se fuerza el modo invitado. Si SKlauncher solicita iniciar sesión, sigue las opciones disponibles en su propia ventana.
+
+1. En **Ajustes → Launcher**, selecciona **SKlauncher**. Si tienes varias versiones, elige el EXE o JAR que utilizas normalmente. Evita el instalador.
+2. **4.0**. Abre la carpeta de la instancia desde la biblioteca de SKlauncher. En Level Up selecciona esa misma carpeta de juego, la que contiene `mods`. Si importas una instancia desde otro launcher, la nueva copia tiene su propia ruta. [Guía de migración y cuentas](https://docs.skmedix.pl/4.0/getting-started/migrating).
+3. **3.2**. En el perfil de NeoForge configura **Game Directory** con la ruta de juego de Level Up. Solo si tu acceso directo ya usa `--workDir`, selecciona esa carpeta de datos existente en **Ajustes → SKlauncher → Carpeta de datos personalizada**. [Diferencia entre las dos carpetas](https://docs.skmedix.pl/faq/launcher-related).
+4. Guarda y verifica antes de sincronizar. Usa Minecraft 1.21.1 y NeoForge 21.1.268. Si SKlauncher muestra su biblioteca, selecciona el perfil correspondiente y pulsa Jugar allí.
+
+Si antes personalizaste los argumentos, revisa **Argumentos y vista previa**. Quita `--workDir` y `{instance}` si se usaban juntos. Level Up no cambia las cuentas ni elimina las carpetas de datos anteriores.
+
 ## Mods y almacenamiento
 
 Abre la carpeta desde **Mods**. Al sincronizar, puedes conservar archivos adicionales o diferentes. Quedan seleccionados por defecto. Si eliges sustituirlos o retirarlos, se guardan en `.levelup-respaldo` dentro de la instancia. Evita mantener dos versiones del mismo mod.

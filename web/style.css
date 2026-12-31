@@ -188,3 +188,8 @@ dialog h2{font-size:20px}dialog .actions{margin-top:20px;justify-content:flex-en
 #checkedAt{margin-left:7px;white-space:nowrap}
 @media(min-width:1190px) and (min-aspect-ratio:17/10){#checkedAt{margin-left:0}}
 @media(min-width:1190px) and (min-aspect-ratio:17/10) and (min-height:715px){#home{padding-top:clamp(0px,calc((100vh - 44vw - 40px)/2),90px)}}
+#skClassic{margin-top:13px;padding-top:12px;border-top:1px solid var(--line)}
+#skSettings p{line-height:1.6}
+#skSettings p b{font-weight:560;color:#d6d1e6}
+#skData{font-size:12px}
+#modalText .path+.link{margin-top:6px}

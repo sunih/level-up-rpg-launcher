@@ -1,6 +1,6 @@
 {
   "productName": "LEVEL UP+ RPG",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "identifier": "gg.hado.levelup.launcher",
   "build": {
     "frontendDist": "web"

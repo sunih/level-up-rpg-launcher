@@ -72,7 +72,7 @@ function showMenu(){
  m.replaceChildren(el('p','','Abrir con'));menuItems=[{kind:'auto',name:'Automático',path:''},...st.known.launchers];
  menuItems.forEach((item,index)=>{
   const n=el('button');n.dataset.act='selectApp';n.dataset.index=index;n.title=item.path||'Elegir según la instancia';
-  n.innerHTML=icon('layers');n.append(el('span','',item.name));
+  n.innerHTML=icon('layers');n.append(el('span','',item.kind==='sk'?item.name+' · '+item.path.split('.').pop().toUpperCase():item.name));
   if(item.kind===st.config.kind && (!st.config.executable||item.path===st.config.executable)){
    n.insertAdjacentHTML('beforeend',icon('check'))
   }
@@ -188,12 +188,22 @@ function drawMods(){
  }
  $('modList').replaceChildren(frag)
 }
+function showSkOptions(){
+ const sk=$('kind').value==='sk';
+ $('skSettings').hidden=!sk;
+ $('skClassic').hidden=!sk;
+ $('settings').querySelector('[data-act="create"]').hidden=sk;
+ txt('skMode',$('skData').value?'Datos personalizados':'Sesión habitual');
+ $('skMode').className=$('skData').value?'tag warn':'tag ok';
+}
 function kindHelp(){
+ showSkOptions();
  const kind=$('kind').value;
  const n=st.known.launchers.find(l=>l.kind===kind);
  $('exe').placeholder=n?n.path:'Detectar automáticamente';
  txt('kindHelp',kind==='auto'?'Se elige el launcher vinculado a la instancia. También puedes buscar un archivo .exe o .jar.':
- kind==='sk'||kind==='official'?'Recibirá la carpeta de juego. Puede que tengas que elegir el perfil de NeoForge y pulsar Jugar de nuevo.':
+ kind==='sk'?'Elige el mismo programa que usas normalmente. La sesión y la selección de perfil las gestiona SKlauncher.':
+ kind==='official'?'Recibirá la carpeta de juego. Puede que tengas que elegir el perfil de NeoForge y pulsar Jugar de nuevo.':
  kind==='custom'?'Elige un archivo .exe o .jar y configura los argumentos que admite tu launcher.':
  'Elige una instancia de este launcher. Se usará el nombre de su carpeta como ID.')
 }
@@ -207,11 +217,12 @@ function settings(){
  }
  options.value=c.root;if(options.selectedIndex===-1)options.value='';
  $('root').value=c.root;$('kind').value=c.kind;$('exe').value=c.executable;$('iid').value=c.instanceId;
+ $('skData').value=c.skDataDir||'';$('skClassic').open=!!c.skDataDir;
  $('args').value=c.args.join('\n');$('exitGame').checked=c.closeOnPlay;$('autoCheck').checked=c.verifyPackOnStart;savedForm=JSON.stringify(readConfig());$('unsaved').hidden=true;
  $('command').hidden=true;kindHelp()
 }
 function readConfig(){
- return {kind:$('kind').value,root:$('root').value.trim(),executable:$('exe').value.trim(),instanceId:$('iid').value.trim(),args:$('args').value.split(/\r?\n/).map(a=>a.trim()).filter(Boolean),closeOnPlay:$('exitGame').checked,verifyPackOnStart:$('autoCheck').checked}
+ return {kind:$('kind').value,skDataDir:$('kind').value==='sk'?$('skData').value:'',root:$('root').value.trim(),executable:$('exe').value.trim(),instanceId:$('iid').value.trim(),args:$('args').value.split(/\r?\n/).map(a=>a.trim()).filter(Boolean),closeOnPlay:$('exitGame').checked,verifyPackOnStart:$('autoCheck').checked}
 }
 function modal(title,ico,description,ok,callback){
  if(dlg.open)dlg.close();
@@ -252,15 +263,34 @@ function askSync(){
  $('modalText').append(el('code','path',st.instanceDir),el('p','hint',st.clientModsCount+' archivos .jar en esta carpeta. Comprueba que corresponda al pack.'));
  extraButton('Cambiar carpeta','settings')
 }
+function startGame(){
+ const ctx=context();
+ if(st.plan.kind!=='sk')return run('play',ctx);
+ const linked=st.known.instances.find(i=>i.kind==='sk'&&i.path===ctx.instance);
+ const library=linked&&linked.name!=='Minecraft';
+ if(library&&!st.config.args.length&&!st.config.skDataDir)return run('play',ctx);
+ modal('Abrir SKlauncher','layers','Selecciona en SKlauncher el perfil de Minecraft 1.21.1 con NeoForge 21.1.268 que usa esta carpeta de juego.','Abrir SKlauncher',()=>run('play',ctx));
+ const box=$('modalText'),copy=el('button','link','Copiar ruta de juego');
+ copy.insertAdjacentHTML('afterbegin',icon('copy'));
+ copy.onclick=async()=>{
+  try{await navigator.clipboard.writeText(ctx.instance);copy.textContent='Ruta copiada'}
+  catch{const range=document.createRange();range.selectNodeContents(box.querySelector('code'));window.getSelection().removeAllRanges();window.getSelection().addRange(range);copy.textContent='Pulsa Ctrl + C para copiar'}
+ };
+ box.append(el('code','path',ctx.instance),copy);
+ const hint=st.config.args.length?'Se usarán tus argumentos personalizados. Si cambia la sesión, revisa los argumentos en Ajustes.':
+  st.config.skDataDir?'Se usará tu carpeta personalizada de SKlauncher 3.2. Para 4.0 elige Usar predeterminada en Ajustes.':
+  'En 4.0, elige en Ajustes la carpeta de la instancia de tu biblioteca. En 3.2, configura esta ruta como Game Directory del perfil. SKlauncher gestiona el inicio de sesión.';
+ box.append(el('p','hint',hint));extraButton('Ajustes','settings')
+}
 function play(){
  if(st.plan.error){
   return modal('Configura el launcher','layers',st.plan.error,'Abrir ajustes',()=>nav('settings'))
  }
  if(st.missingClientMods.length||st.behind){
-  modal('Revisa la instancia','info',st.missingClientMods.length?'Hay '+st.missingClientMods.length+' mods que faltan o no coinciden. Puedes sincronizar antes de iniciar o continuar con la instalación actual.':'Hay una actualización disponible. Puedes jugar con la versión local o sincronizar primero.','Jugar igualmente',()=>run('play',context()));
+  modal('Revisa la instancia','info',st.missingClientMods.length?'Hay '+st.missingClientMods.length+' mods que faltan o no coinciden. Puedes sincronizar antes de iniciar o continuar con la instalación actual.':'Hay una actualización disponible. Puedes jugar con la versión local o sincronizar primero.','Jugar igualmente',()=>startGame());
   extraButton('Sincronizar','sync');return
  }
- return run('play',context())
+ return startGame()
 }
 async function run(action,payload=null){
  if(busy)return;
@@ -333,12 +363,16 @@ async function act(key,node){
   case 'account':return account();
   case 'sync':return askSync();
   case 'selectApp':{
-   const item=menuItems[+node.dataset.index],cfg={...st.config,kind:item.kind,executable:item.path,args:[],instanceId:''};
+   const item=menuItems[+node.dataset.index],cfg={...st.config,skDataDir:item.kind==='sk'&&item.path===st.config.executable?st.config.skDataDir||'':'',kind:item.kind,executable:item.path,args:[],instanceId:''};
    if(await run('save',cfg)){if(st.plan.error){nav('settings');toast(st.plan.error,true)}}
    return
   }
   case 'reset':return settings();
   case 'save':return run('save',readConfig());
+  case 'resetSk':$('skData').value='';showSkOptions();markForm();return;
+  case 'pickSk':{
+   const p=await run('pick',{skData:true});if(p){$('skData').value=p;showSkOptions();markForm()}return
+  }
   case 'pickFolder':case 'pickExe':{
    const file=key==='pickExe',p=await run('pick',{file});
    if(p){$(file?'exe':'root').value=p;if(!file){$('instance').value=p;$('iid').value=''}markForm()}return
@@ -378,13 +412,13 @@ $('logSearch').oninput=$('logFilter').onchange=drawLogs;
 let searchFrame;
 $('search').oninput=()=>{cancelAnimationFrame(searchFrame);searchFrame=requestAnimationFrame(()=>{if(page==='mods'&&!backupView)drawMods()})};
 $('filter').onchange=$('sortMods').onchange=drawMods;
-$('kind').onchange=()=>{$('exe').value='';$('iid').value='';$('args').value='';kindHelp()};
+$('kind').onchange=()=>{$('skData').value='';$('exe').value='';$('iid').value='';$('args').value='';kindHelp()};
 $('instance').onchange=()=>{
  const p=$('instance').value;
  if(!p){$('root').focus();return}
  $('root').value=p;$('iid').value='';
  const inst=st.known.instances.find(i=>i.path===p);
- if(inst&&inst.kind!=='auto'&&$('kind').value!=='auto'&&$('kind').value!==inst.kind){
+ if(inst&&inst.kind!=='auto'&&($('kind').value!=='auto'||inst.kind==='sk')&&$('kind').value!==inst.kind){
   $('kind').value=inst.kind;$('kind').onchange()
  }
 };

@@ -117,7 +117,7 @@ impl AppState {
     }
     pub fn save_cfg(&self, c: &Config) -> Result<()> {
         let mut copy = c.clone();
-        for s in [&mut copy.root, &mut copy.executable] {
+        for s in [&mut copy.root, &mut copy.executable, &mut copy.sk_data_dir] {
             if !s.is_empty() {
                 if let Ok(rel) = Path::new(s).strip_prefix(&self.base) {
                     if !rel.as_os_str().is_empty() {
@@ -142,6 +142,12 @@ impl AppState {
         cfg.executable = cfg.executable.trim().trim_matches('"').to_string();
         if !cfg.executable.is_empty() {
             cfg.executable = absolute(&self.base, &cfg.executable)?
+                .to_string_lossy()
+                .into_owned();
+        }
+        cfg.sk_data_dir = cfg.sk_data_dir.trim().trim_matches('"').to_owned();
+        if !cfg.sk_data_dir.is_empty() {
+            cfg.sk_data_dir = absolute(&self.base, &cfg.sk_data_dir)?
                 .to_string_lossy()
                 .into_owned();
         }
@@ -332,8 +338,10 @@ fn saves_portable_relative_paths() {
     let mut cfg = Config::default();
     cfg.root = base.join("Instancia").to_string_lossy().into_owned();
     cfg.executable = base.join("SKlauncher.jar").to_string_lossy().into_owned();
+    cfg.sk_data_dir = base.join("SK Datos").to_string_lossy().into_owned();
     state.save_cfg(&cfg).unwrap();
     let loaded = state.read_cfg().unwrap();
     assert_eq!(loaded.root, "Instancia");
     assert_eq!(loaded.executable, "SKlauncher.jar");
+    assert_eq!(loaded.sk_data_dir, "SK Datos");
 }
